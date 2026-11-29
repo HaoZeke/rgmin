@@ -116,9 +116,17 @@ pub(crate) fn retract_within_bounds(
 }
 
 /// The point `accept_step` evaluates for `dir * alpha`. A flat kind
-/// retracts, caps the chord and clips. A curved kind projects the step onto
+/// retracts, caps the chord and clips. A curved kind takes the step onto
 /// the tangent space at `pos` and uses [`retract_within_cap`], and `None`
 /// refuses the trial before any oracle.
+///
+/// `prepared` is set for the nonlinear CG probe. That displacement is
+/// already the tangent vector its Newton length was measured in, so the
+/// trial applies [`Manifold::to_tangent`], the same map. [`Manifold::project`]
+/// on the Poincare ball divides a tangent vector by the squared conformal
+/// factor, and a product does the same on a Poincare factor. Applying it
+/// again would shrink the step. The line search leaves `prepared` false
+/// and still calls `project`, so an unset probe stays bit for bit.
 fn trial_point<O>(
     obj: &O,
     pos: &Array1<f64>,
@@ -127,13 +135,18 @@ fn trial_point<O>(
     control: &Control,
     atom_maxmove: Option<f64>,
     manifold: &ManifoldKind,
+    prepared: bool,
 ) -> Option<Array1<f64>>
 where
     O: DifferentiableObjective<f64> + ?Sized,
 {
     let step = dir * alpha;
     if !manifold.is_flat() {
-        let tangent = manifold.project(pos, &step);
+        let tangent = if prepared {
+            manifold.to_tangent(pos, &step)
+        } else {
+            manifold.project(pos, &step)
+        };
         return retract_within_cap(
             obj,
             pos,
@@ -177,11 +190,21 @@ pub(crate) fn single_trial<O>(
     e_hist: &mut VecDeque<f64>,
     atom_maxmove: Option<f64>,
     manifold: &ManifoldKind,
+    prepared: bool,
 ) -> Trial
 where
     O: DifferentiableObjective<f64> + ?Sized,
 {
-    let Some(trial) = trial_point(obj, pos, dir, 1.0, control, atom_maxmove, manifold) else {
+    let Some(trial) = trial_point(
+        obj,
+        pos,
+        dir,
+        1.0,
+        control,
+        atom_maxmove,
+        manifold,
+        prepared,
+    ) else {
         return Trial::OffManifold;
     };
     let (ft, gt) = obj.value_and_gradient(trial.view());
@@ -221,7 +244,7 @@ where
         atom_maxmove,
         manifold,
     } = acceptance;
-    accept_step_with_fallback(
+    let (point, f, g, moved, _) = accept_step_with_fallback(
         obj,
         pos,
         value,
@@ -233,12 +256,22 @@ where
         atom_maxmove,
         manifold,
         true,
-    )
+        false,
+    );
+    (point, f, g, moved)
 }
 
 /// Accept a direction with an optional steepest-descent fallback.
 /// A constrained direction must keep the fallback disabled because it
 /// cannot inherit the proposed direction's feasible set.
+///
+/// `prepared` marks the CG probe displacement. Its trials use
+/// [`Manifold::to_tangent`]. The steepest fallback is a gradient, so
+/// that trial still uses [`Manifold::project`].
+///
+/// The returned fallback flag is true only when the accepted point is
+/// the steepest fallback of length [`FALLBACK_STEP`], not a trial along
+/// `dir`.
 pub(crate) fn accept_step_with_fallback<O>(
     obj: &O,
     pos: &Array1<f64>,
@@ -251,15 +284,27 @@ pub(crate) fn accept_step_with_fallback<O>(
     atom_maxmove: Option<f64>,
     manifold: &ManifoldKind,
     allow_gradient_fallback: bool,
-) -> (Array1<f64>, f64, Array1<f64>, bool)
+    prepared: bool,
+) -> (Array1<f64>, f64, Array1<f64>, bool, bool)
 where
     O: DifferentiableObjective<f64> + ?Sized,
 {
     match accept {
         Accept::None | Accept::Step => {
-            match single_trial(obj, pos, dir, control, e_hist, atom_maxmove, manifold) {
-                Trial::Accepted(trial, ft, gt) => (trial, ft, gt, true),
-                Trial::OffManifold | Trial::NonFinite => (pos.clone(), value, grad.clone(), false),
+            match single_trial(
+                obj,
+                pos,
+                dir,
+                control,
+                e_hist,
+                atom_maxmove,
+                manifold,
+                prepared,
+            ) {
+                Trial::Accepted(trial, ft, gt) => (trial, ft, gt, true, false),
+                Trial::OffManifold | Trial::NonFinite => {
+                    (pos.clone(), value, grad.clone(), false, false)
+                }
             }
         }
         Accept::Energy | Accept::Nonmonotone => {
@@ -274,13 +319,20 @@ where
             let rise = ENERGY_RISE.max(control.ftol_slack(ref_e));
             let mut alpha = 1.0;
             for _ in 0..HALVINGS {
-                if let Some(trial) =
-                    trial_point(obj, pos, dir, alpha, control, atom_maxmove, manifold)
-                {
+                if let Some(trial) = trial_point(
+                    obj,
+                    pos,
+                    dir,
+                    alpha,
+                    control,
+                    atom_maxmove,
+                    manifold,
+                    prepared,
+                ) {
                     let (ft, gt) = obj.value_and_gradient(trial.view());
                     if finite(ft, gt.view()) && ft - ref_e <= rise {
                         push_energy(e_hist, ft);
-                        return (trial, ft, gt, true);
+                        return (trial, ft, gt, true, false);
                     }
                 }
                 alpha *= 0.5;
@@ -288,7 +340,7 @@ where
             // A gradient fallback need not satisfy a constrained model's
             // trust radius or linear equalities.
             if !allow_gradient_fallback {
-                return (pos.clone(), value, grad.clone(), false);
+                return (pos.clone(), value, grad.clone(), false, false);
             }
             // The fallback faces the same test it exists to satisfy. It
             // was returned as moved unconditionally, so after refusing ten
@@ -305,15 +357,16 @@ where
                 control,
                 atom_maxmove,
                 manifold,
+                false,
             ) else {
-                return (pos.clone(), value, grad.clone(), false);
+                return (pos.clone(), value, grad.clone(), false, false);
             };
             let (ft, gt) = obj.value_and_gradient(trial.view());
             if finite(ft, gt.view()) && ft - ref_e <= rise {
                 push_energy(e_hist, ft);
-                return (trial, ft, gt, true);
+                return (trial, ft, gt, true, true);
             }
-            (pos.clone(), value, grad.clone(), false)
+            (pos.clone(), value, grad.clone(), false, false)
         }
     }
 }
@@ -599,7 +652,8 @@ mod tests {
                     let mut expect = kind.retract(&pos, &step);
                     apply_caps(&pos, &mut expect, atom, maxmove);
                     let expect = obj.bounds().clip(expect.view());
-                    let got = trial_point(&obj, &pos, &dir, 0.5, &control, atom, &kind).unwrap();
+                    let got =
+                        trial_point(&obj, &pos, &dir, 0.5, &control, atom, &kind, false).unwrap();
                     assert_eq!(got, expect, "{kind:?} k={k} atom={atom:?} cap={maxmove:?}");
                 }
             }
@@ -611,7 +665,19 @@ mod tests {
         let obj = Boxed::new(array![-2.0, -0.01, -2.0], array![2.0, 2.0, 2.0]);
         let pos = array![1.0, 0.0, 0.0];
         let dir = array![0.0, -0.05, 0.0];
-        assert!(trial_point(&obj, &pos, &dir, 1.0, &ctrl(), None, &ManifoldKind::Sphere).is_none());
+        assert!(
+            trial_point(
+                &obj,
+                &pos,
+                &dir,
+                1.0,
+                &ctrl(),
+                None,
+                &ManifoldKind::Sphere,
+                false
+            )
+            .is_none()
+        );
         let mut hist = VecDeque::new();
         let (x, _, _, moved) = accept_step(
             &obj,

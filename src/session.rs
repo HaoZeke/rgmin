@@ -13,7 +13,10 @@ use ndarray::{Array1, Array2, ArrayView1};
 use rand::SeedableRng;
 use rand::rngs::StdRng;
 
-use crate::accept::{Accept, Acceptance, Trial, accept_step, retract_within_cap, single_trial};
+use crate::accept::{
+    Accept, Acceptance, Trial, accept_step, accept_step_with_fallback, retract_within_cap,
+    single_trial,
+};
 use crate::adam::{adam_direction, scale_to_unit_atom};
 use crate::bb::bb_direction;
 use crate::control::{Control, StopNorm};
@@ -61,7 +64,7 @@ use crate::quickmin::{
 use crate::report::{Report, Status, StopReason};
 use crate::rigid::{RigidMode, RigidWorkspace, project_out_rot_trans};
 use crate::step::{
-    Taken, apply_caps, cap_alpha, cap_displacement_atom, l2, max_atom_displacement,
+    Taken, apply_caps, cap_alpha, cap_displacement_atom, clip_owned, l2, max_atom_displacement,
     nlcg_opening_alpha, qn_istep, scale_displacement_to_atom_cap, take_step_with_options,
 };
 use crate::stop::{Counted, StopRules, bounded_step_moved};
@@ -247,6 +250,237 @@ fn nlcg_steepest(z: &Array1<f64>, accept: Accept, istep: f64) -> Array1<f64> {
     }
 }
 
+/// True when `dir` is a strict descent direction for `grad`.
+fn strictly_downhill(grad: &Array1<f64>, dir: &Array1<f64>) -> bool {
+    crate::vecops::dot(grad.view(), dir.view()).partial_cmp(&0.0) == Some(std::cmp::Ordering::Less)
+}
+
+/// One-dimensional Newton step along `dir`.
+///
+/// One gradient at `probe` along the unit search direction gives the
+/// directional curvature. Both gradients are Riemannian: `grad` is the
+/// session tangent gradient, and the probe gradient is
+/// [`Manifold::egrad2rgrad`] at the probe point. The step length is
+/// `slope / curvature` when that curvature is positive and finite, and
+/// `fallback` otherwise. A fallback that is not positive and finite
+/// uses the norm of `dir`. Sheppard, Terrell, and Henkelman, J. Chem.
+/// Phys. 128, 134106 (2008), <https://doi.org/10.1063/1.2841941>.
+/// [`crate::minimize_eon_cg`] takes this probe inside
+/// `ConjugateGradients::single_step`. A flat kind clips the probe to
+/// the box and divides by the length that remains. A curved kind
+/// retracts the probe onto the manifold. Caps on the returned
+/// displacement are applied by the caller.
+fn cg_secant_step<O>(
+    obj: &O,
+    x: &Array1<f64>,
+    grad: &Array1<f64>,
+    dir: &Array1<f64>,
+    probe: f64,
+    fallback: f64,
+    manifold: &ManifoldKind,
+) -> Array1<f64>
+where
+    O: DifferentiableObjective<f64> + ?Sized,
+{
+    let norm = l2(dir);
+    if !(norm > 0.0 && norm.is_finite()) {
+        return dir.clone();
+    }
+    let unit = dir / norm;
+    let slope = -crate::vecops::dot(grad.view(), unit.view());
+    let mut length = if fallback.is_finite() && fallback > 0.0 {
+        fallback
+    } else {
+        norm
+    };
+    let probe_step = &unit * probe;
+    let point = if manifold.is_flat() {
+        clip_owned(obj.bounds(), x + &probe_step)
+    } else {
+        match retract_within_cap(obj, x, &probe_step, None, None, manifold) {
+            Some((point, _)) => point,
+            None => return length * &unit,
+        }
+    };
+    let along = crate::vecops::dot((&point - x).view(), unit.view());
+    if along > 0.0 && along.is_finite() && slope.is_finite() && slope > 0.0 {
+        let (_, ambient) = obj.value_and_gradient(point.view());
+        if ambient.iter().all(|g| g.is_finite()) {
+            // A constant ambient gradient has no secant. The intrinsic
+            // curvature lives in the tangent gradient, which is what the
+            // session already stored in `grad`.
+            let probed = manifold.egrad2rgrad(&point, &ambient);
+            if probed.iter().all(|g| g.is_finite()) {
+                let curvature = (slope + crate::vecops::dot(probed.view(), unit.view())) / along;
+                let newton = slope / curvature;
+                if curvature > 0.0 && curvature.is_finite() && newton.is_finite() && newton > 0.0 {
+                    length = newton;
+                }
+            }
+        }
+    }
+    length * unit
+}
+
+/// Multiplier of `dir` that best matches the accepted displacement.
+///
+/// [`nlcg_opening_alpha`] reads the previous step as that multiplier,
+/// not as a Euclidean length. A step that did not move, or whose
+/// displacement has no positive component along `dir`, stores 0.
+fn accepted_multiplier(dir: &Array1<f64>, disp: &Array1<f64>, moved: bool) -> f64 {
+    if !moved {
+        return 0.0;
+    }
+    let denom = crate::vecops::dot(dir.view(), dir.view());
+    if !(denom > 0.0 && denom.is_finite()) {
+        return 0.0;
+    }
+    let alpha = crate::vecops::dot(disp.view(), dir.view()) / denom;
+    if alpha.is_finite() && alpha > 0.0 {
+        alpha
+    } else {
+        0.0
+    }
+}
+
+/// Session nonlinear CG with the secant probe. The stored direction
+/// scale is 1, so a coefficient that reads `d` sees `-z + β d`.
+#[allow(clippy::too_many_arguments)]
+fn nlcg_with_probe<O>(
+    obj: &O,
+    x: &mut Array1<f64>,
+    value: &mut f64,
+    grad: &mut Array1<f64>,
+    precon: &Option<Slot>,
+    metric_epoch: u64,
+    accept: Accept,
+    istep: f64,
+    probe: f64,
+    atom_maxmove: Option<f64>,
+    euclid_cap: Option<f64>,
+    control: &Control,
+    e_hist: &mut VecDeque<f64>,
+    manifold: &ManifoldKind,
+    level_set: bool,
+    conjugacy: &Conjugacy,
+    restart: Restart,
+    dir: &mut Array1<f64>,
+    g_old: &mut Array1<f64>,
+    z_old: &mut Array1<f64>,
+    d_old: &mut Array1<f64>,
+    initialized: &mut bool,
+    z_epoch: &mut u64,
+    prev_alpha: &mut f64,
+    prev_gd: &mut f64,
+    fallbacks: &mut u64,
+) -> Result<bool>
+where
+    O: DifferentiableObjective<f64> + ?Sized,
+{
+    let z_now = metric_vector(precon, grad)?;
+    if !*initialized || *z_epoch != metric_epoch {
+        if *initialized {
+            *prev_alpha = 0.0;
+            *prev_gd = 0.0;
+        }
+        *dir = z_now.mapv(|z| -z);
+        *g_old = grad.clone();
+        *z_old = z_now.clone();
+        *d_old = dir.clone();
+        *z_epoch = metric_epoch;
+        *initialized = true;
+    }
+    // An uphill conjugate direction is not the displacement. The step
+    // is steepest descent at this point, and the coefficient that
+    // follows is zero. g_old and z_old have to match that point: a
+    // caller may have moved x since they were stored.
+    let mut restarted = false;
+    if !strictly_downhill(grad, dir) {
+        *fallbacks += 1;
+        *dir = z_now.mapv(|z| -z);
+        g_old.assign(grad);
+        z_old.assign(&z_now);
+        d_old.assign(dir);
+        restarted = true;
+    }
+    let dir_used = dir.clone();
+    let gd_used = crate::vecops::dot(grad.view(), dir.view());
+    let fallback = atom_maxmove
+        .filter(|cap| cap.is_finite() && *cap > 0.0)
+        .or(euclid_cap)
+        .unwrap_or(istep * l2(dir));
+    let mut step_dir = cg_secant_step(obj, x, grad, dir, probe, fallback, manifold);
+    if level_set {
+        step_dir = project_tangent(grad.view(), &step_dir)?;
+    }
+    let x_before = x.clone();
+    let (npos, nval, ngrad, moved, steepest_fallback) = accept_step_with_fallback(
+        obj,
+        x,
+        *value,
+        grad,
+        &step_dir,
+        control,
+        accept,
+        e_hist,
+        atom_maxmove,
+        manifold,
+        true,
+        true,
+    );
+    // The energy policy can accept -grad after refusing the probed ray.
+    // That displacement is not d_old, so the next coefficient is zero.
+    if steepest_fallback {
+        restarted = true;
+    }
+    *x = npos;
+    *value = nval;
+    *grad = ngrad;
+    if moved {
+        let z_new = metric_vector(precon, grad)?;
+        let ctx = ConjugacyContext {
+            current_gradient: grad.view(),
+            previous_gradient: g_old.view(),
+            previous_direction: d_old.view(),
+        };
+        let mut beta = if restarted || *z_epoch != metric_epoch {
+            0.0
+        } else {
+            conjugacy.beta_metric(&ctx, z_new.view(), z_old.view())
+        };
+        if !restarted
+            && restart.should_restart_metric(grad.view(), z_new.view(), g_old.view(), z_old.view())
+        {
+            beta = 0.0;
+        }
+        *dir = Array1::from_iter(z_new.iter().zip(d_old.iter()).map(|(z, d)| -z + beta * d));
+        if !strictly_downhill(grad, dir) {
+            *fallbacks += 1;
+            *dir = z_new.mapv(|z| -z);
+        }
+        // g_old, z_old, and d_old describe the step that will leave this
+        // point. After a restart that step is -P^{-1} g, not the conjugate
+        // direction the probe refused.
+        g_old.assign(grad);
+        z_old.assign(&z_new);
+        d_old.assign(dir);
+        *z_epoch = metric_epoch;
+    } else {
+        // The same conjugate direction would be probed and refused again.
+        let z_new = metric_vector(precon, grad)?;
+        *dir = z_new.mapv(|z| -z);
+        g_old.assign(grad);
+        z_old.assign(&z_new);
+        d_old.assign(dir);
+        *z_epoch = metric_epoch;
+    }
+    if accept != Accept::Step {
+        *prev_alpha = accepted_multiplier(&dir_used, &(&*x - &x_before), moved);
+        *prev_gd = gd_used;
+    }
+    Ok(!moved && *dir == dir_used)
+}
+
 /// P-norms for the FIRE mix: `sqrt(v^T P v)` and `sqrt(F · P^{-1} F)`.
 fn fire_mix(
     precon: &Option<Slot>,
@@ -377,6 +611,8 @@ pub struct Solver {
     metric_epoch: u64,
     /// Times NLCG replaced a non-descent direction with steepest descent.
     nlcg_descent_fallbacks: u64,
+    /// Secant probe length for session nonlinear CG. `None` line-searches.
+    cg_probe: Option<f64>,
     /// First-step scale used by the constrained stepper. Off unless the C API asks.
     unit_first_step: bool,
     /// The constrained acceptance test refused the previous step.
@@ -666,6 +902,7 @@ impl Solver {
             precon: None,
             metric_epoch: 0,
             nlcg_descent_fallbacks: 0,
+            cg_probe: None,
             unit_first_step: false,
             refused: false,
             tangent: TangentModel::default(),
@@ -991,6 +1228,45 @@ impl Solver {
     /// `c2 = 0.9`, 20 trials), not [`LineSearch::default`] (Brent).
     pub fn set_linesearch(&mut self, linesearch: LineSearch) {
         self.linesearch = linesearch;
+    }
+
+    /// Secant line step for unconstrained session nonlinear CG.
+    ///
+    /// A positive finite `length` costs one extra gradient per step, at
+    /// that distance along the unit search direction. The step is the
+    /// one-dimensional Newton step from the two directional derivatives
+    /// (Sheppard, Terrell, and Henkelman, J. Chem. Phys. 128, 134106
+    /// (2008), <https://doi.org/10.1063/1.2841941>; the same probe as
+    /// [`crate::minimize_eon_cg`]). On a curved session both gradients
+    /// are the Riemannian gradients. Curvature that is not positive and
+    /// finite takes a positive finite per-atom cap, then the Euclidean
+    /// `maxmove` cap, then `istep` times the direction length. When that
+    /// length is not positive and finite, the step uses the norm of the
+    /// direction. The stored direction drops `istep` and is
+    /// `-P^{-1} g + β d`, so Hager and Zhang, Hestenes and Stiefel, and
+    /// Dai and Yuan keep the angle of an unscaled direction. A direction
+    /// that is not strictly downhill, or a trial the acceptance policy
+    /// replaces with the steepest fallback, restarts from unscaled
+    /// steepest descent in the installed metric: the next coefficient is
+    /// zero, and the stored gradient and direction describe that step.
+    ///
+    /// A length of zero clears the probe and returns `true`. A negative,
+    /// NaN, or infinite length is rejected, leaves any installed probe
+    /// in place, and returns `false`. The default is cleared, and that
+    /// path is the line search.
+    /// GROMACS CG, Riemannian CG, a constrained session, and every method
+    /// other than nonlinear CG ignore it.
+    #[must_use]
+    pub fn set_cg_probe(&mut self, length: f64) -> bool {
+        if length == 0.0 {
+            self.cg_probe = None;
+            return true;
+        }
+        if length > 0.0 && length.is_finite() {
+            self.cg_probe = Some(length);
+            return true;
+        }
+        false
     }
 
     /// Set the relative value window of the session's Euclidean line searches.
@@ -4425,7 +4701,7 @@ impl Solver {
                 let allow_gradient_fallback = !self.has_coordinate_box()
                     && self.highs_trust.is_none()
                     && self.equalities.is_empty();
-                let (npos, nval, ngrad, moved) = crate::accept::accept_step_with_fallback(
+                let (npos, nval, ngrad, moved, _) = crate::accept::accept_step_with_fallback(
                     obj,
                     x,
                     value,
@@ -4437,6 +4713,7 @@ impl Solver {
                     None,
                     &self.manifold,
                     allow_gradient_fallback,
+                    false,
                 );
                 if moved {
                     *x = npos;
@@ -5645,6 +5922,7 @@ impl Solver {
                 &mut self.e_hist,
                 self.atom_maxmove,
                 &self.manifold,
+                false,
             ) {
                 Trial::Accepted(npos, nval, ngrad) => {
                     *x = npos;
@@ -5728,6 +6006,7 @@ impl Solver {
                 broken_rotation: self.broken_rotation,
             };
             let level_set_on = self.level_set.is_some();
+            let cg_probe = self.cg_probe;
             let mut hold = WsHold::take(&mut self.rigid_ws);
             if rigid.mode != RigidMode::Off
                 && let Some(xs) = x.as_slice()
@@ -5786,6 +6065,48 @@ impl Solver {
                         self.istep = qn_istep(&self.control);
                     }
                     self.unmoved_fixed = !t.moved && self.istep == istep_before;
+                }
+                Inner::Nlcg {
+                    conjugacy,
+                    restart,
+                    dir,
+                    g_old,
+                    z_old,
+                    d_old,
+                    initialized,
+                    z_epoch,
+                    prev_alpha,
+                    prev_gd,
+                } if cg_probe.is_some() => {
+                    let probe = cg_probe.expect("probe arm");
+                    self.unmoved_fixed = nlcg_with_probe(
+                        obj,
+                        x,
+                        &mut value,
+                        &mut grad,
+                        &self.precon,
+                        self.metric_epoch,
+                        self.accept,
+                        self.istep,
+                        probe,
+                        self.atom_maxmove,
+                        self.control.maxmove_cap(),
+                        &self.control,
+                        &mut self.e_hist,
+                        &self.manifold,
+                        level_set_on,
+                        conjugacy,
+                        *restart,
+                        dir,
+                        g_old,
+                        z_old,
+                        d_old,
+                        initialized,
+                        z_epoch,
+                        prev_alpha,
+                        prev_gd,
+                        &mut self.nlcg_descent_fallbacks,
+                    )?;
                 }
                 Inner::Nlcg {
                     conjugacy,
