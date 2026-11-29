@@ -157,6 +157,7 @@ together is not asked twice.
 | ~set_accept~ | ~none~ / ~energy~ / ~nonmonotone~ / ~step~ |
 | ~set_stop_norm~ | Replace ~Control::stop_norm~: ~two~ / ~max_atom~ / ~inf~ / ~rms~ |
 | ~set_linesearch~ | Line search for the line-searched arms; default strong Wolfe. The default L-BFGS step ignores it |
+| ~set_cg_probe~ | Opt-in secant step for unconstrained nonlinear CG. A positive finite length takes one extra gradient and a one-dimensional Newton step (Sheppard, Terrell, and Henkelman, J. Chem. Phys. 128, 134106 (2008), https://doi.org/10.1063/1.2841941). On a curved session both gradients are the tangent gradients. Curvature that is not positive and finite uses a positive finite per-atom cap, then the Euclidean cap, then istep times the direction length, and the direction norm when that length is not positive and finite. Zero clears the probe. A negative, NaN, or infinite length is rejected and leaves any installed probe in place. The default line search is unchanged. GROMACS CG, Riemannian CG, a constrained session, and other methods ignore it. C: ~rgmin_solver_set_cg_probe~. C++ and Python: ~cg_probe~ |
 | ~set_lbfgs_step~ | ~Capped~ at 0.2, the eOn step, is the default. ~Wolfe~ opts into the strong Wolfe search. A non-positive cap restores 0.2 and a non-finite one is an error. C: ~rgmin_solver_set_lbfgs_capped~, ~_scaled~, ~_wolfe~ |
 | ~set_fire_variant~ | FIRE schedule; ~Guenole2020~ is FIRE 2.0 as published |
 | ~forget_evaluation~ | Re-evaluate the next start, keep the method memory |

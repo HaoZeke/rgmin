@@ -84,7 +84,11 @@ impl Session {
     /// scale. `preset="guenole2020"` and `abc` select the FIRE 2.0
     /// parameter set and ABC-FIRE. `accept` is `none`, `energy` or
     /// `nonmonotone`; `downhill` is `energy`. `istep` is the step scale
-    /// of a method other than FIRE, whose scale is `dt`. `shrink` is
+    /// of a method other than FIRE, whose scale is `dt`. `cg_probe` is
+    /// the secant probe length of a nonlinear CG session; omitted, the
+    /// session line-searches. Zero clears it. A negative, NaN, or
+    /// infinite length is rejected and leaves any installed probe in
+    /// place. `shrink` is
     /// the refused-trial factor of a `gromacs-steep` session; omitted,
     /// the session uses the GROMACS 0.5 factor. `max_constraint_shrinks`
     /// bounds consecutive constraint failures. `nstcgsteep` is the
@@ -140,6 +144,7 @@ impl Session {
         bounds=None,
         unbounded_hyperparams=false,
         max_refinements=None,
+        cg_probe=None,
     ))]
     fn new(
         kind: &str,
@@ -182,6 +187,7 @@ impl Session {
         bounds: Option<f64>,
         unbounded_hyperparams: bool,
         max_refinements: Option<usize>,
+        cg_probe: Option<f64>,
     ) -> PyResult<Self> {
         if n == 0 {
             return Err(PyValueError::new_err("dimension must be positive"));
@@ -275,6 +281,18 @@ impl Session {
         }
         if nlcg {
             solver.set_linesearch(LineSearch::wolfe(1e-4, 0.1, 20));
+        }
+        if let Some(length) = cg_probe {
+            if !nlcg {
+                return Err(PyValueError::new_err(
+                    "cg_probe applies to a nonlinear CG session only",
+                ));
+            }
+            if !(length.is_finite() && length >= 0.0) || !solver.set_cg_probe(length) {
+                return Err(PyValueError::new_err(
+                    "cg_probe must be finite and >= 0",
+                ));
+            }
         }
         if rcg {
             solver.set_linesearch(LineSearch::wolfe(

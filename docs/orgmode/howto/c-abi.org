@@ -138,7 +138,15 @@ use ~rgmin_solver_step_hess_fg~ (fused energy and gradient, one host
 potential call). Split ~eval~ / ~grad~ callbacks remain. ~accept~
 is ~none~ (take the clipped step), ~energy~, ~nonmonotone~, or ~step~
 (the clipped step with no line search, for a force that is not the
-gradient of the energy). ~rgmin_solver_create~ opens with ~energy~.
+gradient of the energy).
+
+~rgmin_solver_set_cg_probe~ is the secant probe for unconstrained
+nonlinear CG. A positive finite length takes one extra gradient per
+step and the one-dimensional Newton length (Sheppard, Terrell, and
+Henkelman, J. Chem. Phys. 128, 134106 (2008),
+https://doi.org/10.1063/1.2841941). On a curved session both gradients are the tangent gradients. Curvature that is not positive and finite uses a positive finite per-atom cap, then the Euclidean cap, then ~istep~ times the direction length, and the direction norm when that length is not positive and finite. Zero clears the probe and returns success. A negative, NaN, or infinite length returns ~RGMIN_INVALID_PARAMETER~ and leaves any installed probe in place. ~rgmin_last_error~ names the function and the value. Status 1 is also a null solver. A successful call clears a stale error. Other methods ignore it. ~abi_minor~ 74.
+
+~rgmin_solver_create~ opens with ~energy~.
 Callbacks are arguments of each step, not stored on the handle.
 
 ~rgmin_solver_set_exp~ installs the exponential preconditioner.

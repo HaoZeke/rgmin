@@ -108,7 +108,7 @@ pub struct rgmin_abi_stamp_t {
 }
 
 pub const RGMIN_ABI_VERSION_MAJOR: u16 = 1;
-pub const RGMIN_ABI_VERSION_MINOR: u16 = 73;
+pub const RGMIN_ABI_VERSION_MINOR: u16 = 74;
 pub const RGMIN_ABI_LAYOUT_REVISION: u16 = 7;
 
 /// Method tag. Keep this a closed C enum; Rust [`Method`] is the source.
@@ -7875,6 +7875,33 @@ pub unsafe extern "C" fn rgmin_solver_set_quickmin_variant(
         rgmin_quickmin_variant_t::RGMIN_QUICKMIN_PER_ATOM => crate::QuickMinOptions::per_atom(),
     };
     unsafe { (*solver).solver.set_quickmin_options(options) };
+}
+
+/// Secant probe for unconstrained session nonlinear CG.
+/// See [`crate::Solver::set_cg_probe`]. Zero clears the probe. A
+/// negative, NaN, or infinite length returns
+/// [`rgmin_status_t::RGMIN_INVALID_PARAMETER`] and leaves any installed
+/// probe in place. [`rgmin_last_error`] names this function and the
+/// value. Status 1 is also a null solver. A successful call clears a
+/// stale error. ABI minor 74.
+///
+/// # Safety
+/// `solver` must be null or a live handle from [`rgmin_solver_create`].
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rgmin_solver_set_cg_probe(
+    solver: *mut rgmin_solver_t,
+    length: f64,
+) -> rgmin_status_t {
+    let Some(solver) = (unsafe { solver.as_mut() }) else {
+        set_last_error("rgmin_solver_set_cg_probe: null solver");
+        return rgmin_status_t::RGMIN_INVALID_PARAMETER;
+    };
+    if solver.solver.set_cg_probe(length) {
+        set_last_error("");
+        return rgmin_status_t::RGMIN_SUCCESS;
+    }
+    set_last_error(&format!("rgmin_solver_set_cg_probe: length {length}"));
+    rgmin_status_t::RGMIN_INVALID_PARAMETER
 }
 
 /// Set the session's line search (see [`crate::Solver::set_linesearch`]).

@@ -3,6 +3,7 @@
 # ABI minor 69 adds rgmin_solver_set_fixed_h0 and rgmin_solver_set_ase_linesearch.
 # ABI minor 72 adds rgmin_solver_set_highs_time_limit and rgmin_solver_highs_timeouts.
 # ABI minor 73 adds rgmin_bfgs_hessian_update.
+# ABI minor 74 adds rgmin_solver_set_cg_probe.
 rgmin_abi_compatible
 rgmin_abi_stamp
 rgmin_backward_error_floor
@@ -125,6 +126,7 @@ rgmin_solver_set_box
 rgmin_solver_set_broken_axes
 rgmin_solver_set_cautious
 rgmin_solver_set_centered_matrix
+rgmin_solver_set_cg_probe
 rgmin_solver_set_complex_circle
 rgmin_solver_set_constant
 rgmin_solver_set_distance_constraints

@@ -424,6 +424,24 @@ Hager and Zhang 2005 (~CG_DESCENT~)
 ([[https://doi.org/10.1137/030601880][10.1137/030601880]]) is the cheapest NLCG on this protocol
 (13859 / 5336) and does not beat rematch L-BFGS.
 
+~Solver::set_cg_probe~ is an opt-in secant step for unconstrained
+session nonlinear CG. One extra gradient along the unit search
+direction gives the one-dimensional Newton length (Sheppard, Terrell,
+and Henkelman 2008,
+[[https://doi.org/10.1063/1.2841941][10.1063/1.2841941]]).
+~minimize_eon_cg~ takes this probe inside its client step.
+The stored direction is ~-P^{-1} g + β d~, so Hager and Zhang,
+Hestenes and Stiefel, and Dai and Yuan read an unscaled ~d~. On a
+curved session both gradients are the tangent gradients. A refused
+trial or an uphill direction restarts from steepest descent, with the
+next coefficient zero. Curvature that is not positive and finite uses
+a positive finite per-atom cap, then the Euclidean cap, then ~istep~
+times the direction length, and the direction norm when that length is
+not positive and finite. Zero clears the probe. A negative, NaN, or
+infinite length is rejected and leaves any installed probe in place.
+The probe is off by default, and that
+path line-searches. GROMACS CG and Riemannian CG keep their own steps.
+
 ** Embedded manifolds
 
 The session retracts onto an embedded manifold when the host

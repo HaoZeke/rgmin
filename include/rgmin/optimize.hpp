@@ -840,6 +840,14 @@ public:
                                  std::size_t maxiter) {
         return rgmin_solver_set_linesearch(ptr_, kind, c1, c2, maxiter);
     }
+    /// Secant probe for unconstrained nonlinear CG. A positive finite
+    /// length takes one extra gradient per step. Zero clears the probe.
+    /// A negative, NaN, or infinite length returns
+    /// RGMIN_INVALID_PARAMETER and leaves any installed probe in place.
+    /// Returns 0, or 1 on a null solver or a rejected length.
+    rgmin_status_t set_cg_probe(double length) {
+        return rgmin_solver_set_cg_probe(ptr_, length);
+    }
     rgmin_status_t set_objective_roundoff(double relative) {
         return rgmin_solver_set_objective_roundoff(ptr_, relative);
     }
@@ -1297,6 +1305,7 @@ private:
     std::optional<double> cautious_eps_;
     std::optional<double> cautious_alpha_;
     std::optional<double> objective_roundoff_;
+    std::optional<double> cg_probe_;
     bool error_on_unmet_ = false;
     bool backward_polish_ = false;
     std::optional<double> level_set_;
@@ -1325,7 +1334,7 @@ inline SolverConfig SolverConfig::with_gromacs_lbfgs(std::size_t nbfgscorr) {
 
 inline std::string SolverConfig::valid_options() {
     return "accept, atom_maxmove, backward_polish, beta, c1, c2, cautious_alpha, "
-           "cautious_eps, error_on_unmet, etol, extra_updates, fire_variant, gtol, h0, istep, "
+           "cautious_eps, cg_probe, error_on_unmet, etol, extra_updates, fire_variant, gtol, h0, istep, "
            "level_set, linesearch, linesearch_maxiter, max_evals, maxiter, maxmove, maxstep, "
            "memory, nbfgscorr, neb_guards, noise_c, noise_eps, nstcgsteep, objective_roundoff, "
            "periodic, project_rigid, qn_step, require_convergence, shrink, stpmax, "
@@ -1421,7 +1430,7 @@ inline bool is_cg(Method method) {
 inline bool known_option(std::string const& key) {
     static constexpr char const* const keys[] = {
         "accept", "atom_maxmove", "backward_polish", "beta", "c1", "c2",
-        "cautious_alpha", "cautious_eps", "error_on_unmet", "etol", "extra_updates",
+        "cautious_alpha", "cautious_eps", "cg_probe", "error_on_unmet", "etol", "extra_updates",
         "fire_variant", "gtol", "h0", "istep", "level_set", "linesearch", "linesearch_maxiter",
         "max_constraint_shrinks", "max_evals", "maxiter", "maxmove", "maxstep", "memory",
         "nbfgscorr", "neb_guards", "noise_c", "noise_eps", "nstcgsteep", "objective_roundoff",
@@ -1595,7 +1604,8 @@ inline SolverConfig SolverConfig::build(
         } else if (key == "gtol" || key == "istep" || key == "level_set" || key == "maxmove" ||
                    key == "noise_eps" || key == "noise_c" || key == "c1" || key == "c2" ||
                    key == "atom_maxmove" || key == "maxstep" || key == "cautious_eps" ||
-                   key == "cautious_alpha" || key == "objective_roundoff" || key == "etol" ||
+                   key == "cautious_alpha" || key == "objective_roundoff" || key == "cg_probe" ||
+                   key == "etol" ||
                    key == "h0" || key == "stpmax") {
             double value = static_cast<double>(item.second);
             detail::require_finite(key, value);
@@ -1613,6 +1623,7 @@ inline SolverConfig SolverConfig::build(
             else if (key == "cautious_alpha") cfg.cautious_alpha_ = value;
             else if (key == "h0") cfg.h0_ = value;
             else if (key == "stpmax") cfg.stpmax_ = value;
+            else if (key == "cg_probe") cfg.cg_probe_ = value;
             else cfg.objective_roundoff_ = value;
         } else if (detail::is_flag_option(key)) {
             throw std::invalid_argument(key + " must be a bool");
@@ -1642,6 +1653,7 @@ inline SolverConfig SolverConfig::build(
         else if (key == "cautious_eps") cfg.cautious_eps_ = item.second;
         else if (key == "cautious_alpha") cfg.cautious_alpha_ = item.second;
         else if (key == "objective_roundoff") cfg.objective_roundoff_ = item.second;
+        else if (key == "cg_probe") cfg.cg_probe_ = item.second;
         else if (key == "shrink") cfg.gromacs_shrink_ = item.second;
         else if (key == "h0") cfg.h0_ = item.second;
         else if (key == "stpmax") cfg.stpmax_ = item.second;
@@ -1661,6 +1673,12 @@ inline SolverConfig SolverConfig::build(
     }
     cfg.method_ = detail::method_from_name(method_name);
     cfg.method_name_ = method_name == "cg" ? "polak_ribiere" : method_name;
+    if (cfg.cg_probe_ && !detail::is_cg(cfg.method_)) {
+        throw std::invalid_argument("cg_probe applies to a conjugate-gradient method only");
+    }
+    if (cfg.cg_probe_ && !(*cfg.cg_probe_ >= 0.0)) {
+        throw std::invalid_argument("cg_probe must be finite and >= 0");
+    }
     if (cfg.cautious_eps_.has_value() != cfg.cautious_alpha_.has_value()) {
         throw std::invalid_argument("cautious_eps and cautious_alpha must be set together");
     }
@@ -1764,6 +1782,17 @@ inline void SolverConfig::apply(Solver& solver) const {
     if (project_rigid_) solver.set_project_rigid(*project_rigid_);
     if (extra_updates_) solver.set_extra_updates(*extra_updates_);
     if (cautious_eps_ && cautious_alpha_) solver.set_cautious(*cautious_eps_, *cautious_alpha_);
+    if (cg_probe_) {
+        if (!detail::is_cg(method_)) {
+            throw std::invalid_argument(
+                "cg_probe applies to a conjugate-gradient method only");
+        }
+        rgmin_status_t st = solver.set_cg_probe(*cg_probe_);
+        if (st != RGMIN_SUCCESS) {
+            char const* msg = rgmin_last_error();
+            throw std::invalid_argument(msg ? msg : "set_cg_probe failed");
+        }
+    }
     if (objective_roundoff_) {
         rgmin_status_t st = solver.set_objective_roundoff(*objective_roundoff_);
         if (st != RGMIN_SUCCESS) {

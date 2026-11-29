@@ -914,7 +914,145 @@ int hessian_skip_status() {
     return 0;
 }
 
+int probe_well_calls = 0;
+
+rgmin_status_t probe_well_eval(void* /*user*/, DLManagedTensorVersioned const* x, double* value) {
+    probe_well_calls += 1;
+    double const* p = data(x);
+    double const r2 = p[0] * p[0] + p[1] * p[1] + p[2] * p[2];
+    *value = -0.5 * r2 + 0.25 * r2 * r2;
+    return RGMIN_SUCCESS;
+}
+
+rgmin_status_t probe_well_grad(void* /*user*/, DLManagedTensorVersioned const* x,
+                               DLManagedTensorVersioned* g) {
+    probe_well_calls += 1;
+    double const* p = data(x);
+    double* gp = data(g);
+    double const r2 = p[0] * p[0] + p[1] * p[1] + p[2] * p[2];
+    double const scale = r2 - 1.0;
+    gp[0] = p[0] * scale;
+    gp[1] = p[1] * scale;
+    gp[2] = p[2] * scale;
+    return RGMIN_SUCCESS;
+}
+
+// One step of the negative-curvature well. `install` sets the probe.
+// `reject` then offers a negative, NaN, and infinite length.
+static int well_step(bool install, bool reject, double* x0, int* calls) {
+    rgmin::Control ctrl;
+    ctrl.maxiter = 4;
+    ctrl.gtol = 1e-12;
+    ctrl.istep = 0.2;
+    ctrl.maxmove = -1.0;
+    rgmin::Solver solver(rgmin::Method::PolakRibiere, ctrl, 3);
+    solver.set_atom_maxmove(0.2);
+    if (install && solver.set_cg_probe(0.01) != RGMIN_SUCCESS) {
+        std::fprintf(stderr, "installing the probe failed\n");
+        return 1;
+    }
+    if (reject) {
+        double const bad[] = {-0.01, std::nan(""), INFINITY, -INFINITY};
+        for (double length : bad) {
+            if (solver.set_cg_probe(length) == RGMIN_SUCCESS) {
+                std::fprintf(stderr, "solver accepted cg_probe %g\n", length);
+                return 1;
+            }
+        }
+    }
+    probe_well_calls = 0;
+    std::vector<double> x{0.1, 0.0, 0.0};
+    DLManagedTensorVersioned* t = rgmin::borrow_cpu_f64(x.data(), 3);
+    if (t == nullptr) {
+        return 1;
+    }
+    (void)solver.step(probe_well_eval, probe_well_grad, nullptr, t);
+    rgmin_tensor_free(t);
+    *x0 = x[0];
+    *calls = probe_well_calls;
+    return 0;
+}
+
+// A rejected length keeps a probe that was already set, and does not
+// install one when the session had none.
+static int cg_probe_rejection_keeps_the_probe() {
+    double probed_x = 0.0;
+    double kept_x = 0.0;
+    double plain_x = 0.0;
+    double bare_x = 0.0;
+    int probed_calls = 0;
+    int kept_calls = 0;
+    int plain_calls = 0;
+    int bare_calls = 0;
+    if (well_step(true, false, &probed_x, &probed_calls) != 0) return 1;
+    if (well_step(true, true, &kept_x, &kept_calls) != 0) return 1;
+    if (well_step(false, false, &plain_x, &plain_calls) != 0) return 1;
+    if (well_step(false, true, &bare_x, &bare_calls) != 0) return 1;
+    if (std::fabs(probed_x - 0.3) > 1e-12 || std::fabs(kept_x - probed_x) > 1e-12) {
+        std::fprintf(stderr, "rejected length moved the probe: %g vs %g\n", kept_x, probed_x);
+        return 1;
+    }
+    if (kept_calls != probed_calls) {
+        std::fprintf(stderr, "rejected length dropped the probe: %d vs %d calls\n", kept_calls,
+                     probed_calls);
+        return 1;
+    }
+    if (bare_calls != plain_calls || std::fabs(bare_x - plain_x) > 1e-12) {
+        std::fprintf(stderr, "rejected length installed a probe: %d/%g vs %d/%g\n", bare_calls,
+                     bare_x, plain_calls, plain_x);
+        return 1;
+    }
+    if (probed_calls == plain_calls) {
+        std::fprintf(stderr, "probe and line search took the same %d calls\n", probed_calls);
+        return 1;
+    }
+    return 0;
+}
+
+static int cg_probe_option() {
+    try {
+        (void)rgmin::SolverConfig::build("lbfgs", {}, {{"cg_probe", 0.01}}, {}, {});
+        std::fprintf(stderr, "cg_probe was accepted on lbfgs\n");
+        return 1;
+    } catch (std::invalid_argument const&) {
+    }
+    rgmin::SolverConfig cfg =
+        rgmin::SolverConfig::build("polak_ribiere", {}, {{"cg_probe", 0.01}}, {}, {});
+    rgmin::Solver solver(cfg.method(), cfg.control(), 2);
+    cfg.apply(solver);
+    if (solver.set_cg_probe(0.01) != RGMIN_SUCCESS) {
+        std::fprintf(stderr, "set_cg_probe failed\n");
+        return 1;
+    }
+    if (solver.set_cg_probe(0.0) != RGMIN_SUCCESS) {
+        std::fprintf(stderr, "clearing cg_probe failed\n");
+        return 1;
+    }
+    double const bad[] = {-0.01, std::nan(""), INFINITY, -INFINITY};
+    for (double length : bad) {
+        try {
+            (void)rgmin::SolverConfig::build(
+                "polak_ribiere", {}, {{"cg_probe", length}}, {}, {});
+            std::fprintf(stderr, "cg_probe %g was accepted\n", length);
+            return 1;
+        } catch (std::invalid_argument const&) {
+        }
+        if (solver.set_cg_probe(length) == RGMIN_SUCCESS) {
+            std::fprintf(stderr, "solver accepted cg_probe %g\n", length);
+            return 1;
+        }
+    }
+    rgmin::SolverConfig cleared =
+        rgmin::SolverConfig::build("polak_ribiere", {}, {{"cg_probe", 0.0}}, {}, {});
+    cleared.apply(solver);
+    return 0;
+}
+
 int main() {
+    int probe = cg_probe_option();
+    if (probe != 0) return probe;
+    int kept = cg_probe_rejection_keeps_the_probe();
+    if (kept != 0) return kept;
     int skip = hessian_skip_status();
     if (skip != 0) return skip;
     int unmet = eindir_unmet();

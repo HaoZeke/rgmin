@@ -85,7 +85,7 @@ typedef struct rgmin_abi_stamp_t {
 } rgmin_abi_stamp_t;
 
 #define RGMIN_ABI_VERSION_MAJOR 1
-#define RGMIN_ABI_VERSION_MINOR 73
+#define RGMIN_ABI_VERSION_MINOR 74
 /* 37 linesearch, 38 lbfgs_direction, 39 rgmin_lowest_eigenpairs.
  * 40 is the 0.6.0 union with the 0.5.2 C surface.
  * 41 rgmin_manifold_handle_t, 42 rgmin_lowest_eigenpairs_ex,
@@ -131,7 +131,9 @@ typedef struct rgmin_abi_stamp_t {
  *    No struct changes, so the layout revision stays 7.
  * 73 rgmin_bfgs_hessian_update, the dense BFGS Hessian update, and
  *    RGMIN_HESSIAN_UPDATE_SKIPPED (8, after RGMIN_NOT_CONVERGED).
- *    No struct changes, so the layout revision stays 7. */
+ *    No struct changes, so the layout revision stays 7.
+ * 74 rgmin_solver_set_cg_probe. No struct changes, so the layout
+ *    revision stays 7. */
 #define RGMIN_ABI_LAYOUT_REVISION 7
 /* Layout revision 7. rgmin_control_t is maxiter, gtol, istep, memory,
  * maxmove, noise_eps, noise_c, require_convergence, noise_eps_f.
@@ -1276,6 +1278,25 @@ _Static_assert(sizeof(rgmin_linesearch_kind_t) == sizeof(int32_t),
 rgmin_status_t rgmin_solver_set_linesearch(rgmin_solver_t *solver,
                                          rgmin_linesearch_kind_t kind,
                                          double c1, double c2, size_t maxiter);
+/** Secant probe for unconstrained session nonlinear CG. A positive
+ *  finite \c length takes one extra gradient per step at that distance
+ *  along the unit search direction and steps by the one-dimensional
+ *  Newton length (Sheppard, Terrell, and Henkelman, J. Chem. Phys. 128,
+ *  134106 (2008), https://doi.org/10.1063/1.2841941). On a curved
+ *  session both gradients are the tangent gradients. Curvature that is
+ *  not positive and finite uses a positive finite per-atom cap, then
+ *  the Euclidean \c maxmove cap, then \c istep times the direction
+ *  length. When that length is not positive and finite, the step uses
+ *  the norm of the direction. A direction that is not strictly
+ *  downhill, or a trial replaced by the steepest fallback, restarts
+ *  from steepest descent in the installed metric. Zero clears the
+ *  probe and returns success. A negative, NaN, or infinite length
+ *  returns \c RGMIN_INVALID_PARAMETER and leaves any installed probe
+ *  in place. \ref rgmin_last_error names this function and the value.
+ *  A successful call clears a stale error. Other methods, GROMACS CG,
+ *  Riemannian CG, and a constrained session ignore it. Returns 0, or
+ *  1 on a null solver or a rejected length. ABI minor 74. */
+rgmin_status_t rgmin_solver_set_cg_probe(rgmin_solver_t *solver, double length);
 
 
 /** Opaque caller-driven line search. The search does not call an objective. */

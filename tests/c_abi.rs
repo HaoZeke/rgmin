@@ -1265,6 +1265,7 @@ fn lowest_eigenpair_elpa_is_unavailable() {
     assert_eq!(status, rgmin_status_t::RGMIN_UNAVAILABLE);
 }
 
+/// ABI minor 74 adds `rgmin_solver_set_cg_probe`.
 /// ABI minor 73 adds `rgmin_bfgs_hessian_update`.
 /// ABI minor 72 adds `rgmin_solver_set_highs_time_limit` and
 /// `rgmin_solver_highs_timeouts`.
@@ -1305,10 +1306,165 @@ fn lowest_eigenpair_elpa_is_unavailable() {
 fn abi_stamp_identifies_this_optimizer_layout() {
     let stamp = rgmin_abi_stamp();
     assert_eq!(stamp.abi_major, 1);
-    assert_eq!(stamp.abi_minor, 73);
+    assert_eq!(stamp.abi_minor, 74);
     assert_eq!(stamp.layout_revision, 7);
     assert_eq!(rgmin_stop_t::RGMIN_STOP_LINE_SEARCH_ROUNDING as i32, 9);
     assert_eq!(unsafe { rgmin_abi_compatible(&stamp) }, 1);
+}
+
+unsafe extern "C" fn well_eval(
+    _user: *mut c_void,
+    x: *const DLManagedTensorVersioned,
+    value_out: *mut f64,
+) -> rgmin_status_t {
+    WELL_CALLS.fetch_add(1, Ordering::Relaxed);
+    let (p, n) = unsafe { cpu_f64(x) };
+    let mut r2 = 0.0;
+    for i in 0..n {
+        let v = unsafe { *p.add(i) };
+        r2 += v * v;
+    }
+    unsafe {
+        *value_out = -0.5 * r2 + 0.25 * r2 * r2;
+    }
+    rgmin_status_t::RGMIN_SUCCESS
+}
+
+unsafe extern "C" fn well_grad(
+    _user: *mut c_void,
+    x: *const DLManagedTensorVersioned,
+    g: *mut DLManagedTensorVersioned,
+) -> rgmin_status_t {
+    WELL_CALLS.fetch_add(1, Ordering::Relaxed);
+    let (p, n) = unsafe { cpu_f64(x) };
+    let (gp, gn) = unsafe { cpu_f64(g as *const _) };
+    assert_eq!(n, gn);
+    let mut r2 = 0.0;
+    for i in 0..n {
+        let v = unsafe { *p.add(i) };
+        r2 += v * v;
+    }
+    for i in 0..n {
+        let v = unsafe { *p.add(i) };
+        unsafe { *(gp as *mut f64).add(i) = v * (r2 - 1.0) };
+    }
+    rgmin_status_t::RGMIN_SUCCESS
+}
+
+static WELL_CALLS: AtomicUsize = AtomicUsize::new(0);
+
+/// ABI minor 74. A null session and a bad length are refused, and the
+/// last-error text names the function. Zero clears the probe. On
+/// negative curvature the probe takes the per-atom cap, which the line
+/// search does not match in evaluation count.
+#[test]
+fn c_abi_cg_probe_takes_the_atom_cap() {
+    use rgmin::ffi::{rgmin_solver_set_atom_maxmove, rgmin_solver_set_cg_probe};
+    assert_eq!(
+        unsafe { rgmin_solver_set_cg_probe(std::ptr::null_mut(), 0.01) },
+        rgmin_status_t::RGMIN_INVALID_PARAMETER
+    );
+    let null_error = last_error_text();
+    assert!(
+        null_error.contains("rgmin_solver_set_cg_probe") && null_error.contains("null"),
+        "{null_error}"
+    );
+    let ctrl = rgmin_control_t {
+        maxiter: 4,
+        gtol: 1e-12,
+        istep: 0.2,
+        memory: 0,
+        maxmove: -1.0,
+        noise_eps: 0.0,
+        noise_c: 0.0,
+        require_convergence: 0,
+        noise_eps_f: 0.0,
+    };
+    let one_step = |arm: &dyn Fn(*mut rgmin::ffi::rgmin_solver_t)| -> ([f64; 3], usize) {
+        let session = unsafe { rgmin_solver_create(rgmin_method_t::RGMIN_POLAK_RIBIERE, &ctrl, 3) };
+        assert!(!session.is_null());
+        unsafe { rgmin_solver_set_atom_maxmove(session, 0.2) };
+        arm(session);
+        WELL_CALLS.store(0, Ordering::Relaxed);
+        let mut x = [0.1_f64, 0.0, 0.0];
+        let xt = unsafe { rgmin_tensor_borrow_cpu_f64(x.as_mut_ptr(), 3) };
+        let mut out = rgmin_report_t {
+            value: 0.0,
+            steps: 0,
+            grad_norm: 0.0,
+            stop: rgmin_stop_t::RGMIN_STOP_TOLERANCE,
+            converged: 0,
+        };
+        let st = unsafe {
+            rgmin_solver_step(
+                session,
+                Some(well_eval),
+                Some(well_grad),
+                std::ptr::null_mut(),
+                xt,
+                &mut out,
+            )
+        };
+        let calls = WELL_CALLS.load(Ordering::Relaxed);
+        unsafe {
+            rgmin_tensor_free(xt);
+            rgmin_solver_free(session);
+        }
+        assert_eq!(st, rgmin_status_t::RGMIN_SUCCESS);
+        (x, calls)
+    };
+    let (probed, probed_calls) = one_step(&|session| unsafe {
+        assert_eq!(
+            rgmin_solver_set_cg_probe(session, 0.01),
+            rgmin_status_t::RGMIN_SUCCESS
+        );
+        assert!(
+            last_error_text().is_empty(),
+            "a successful probe left {}",
+            last_error_text()
+        );
+    });
+    let (plain, plain_calls) = one_step(&|_| {});
+    assert!((probed[0] - 0.3).abs() < 1e-12, "x={probed:?}");
+    assert_eq!((probed[1], probed[2]), (0.0, 0.0));
+    assert_ne!(
+        probed_calls, plain_calls,
+        "unset probe took the same evaluations"
+    );
+    for length in [-0.01, f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+        let (x, calls) = one_step(&|session| unsafe {
+            assert_eq!(
+                rgmin_solver_set_cg_probe(session, 0.01),
+                rgmin_status_t::RGMIN_SUCCESS
+            );
+            assert_eq!(
+                rgmin_solver_set_cg_probe(session, length),
+                rgmin_status_t::RGMIN_INVALID_PARAMETER
+            );
+            let message = last_error_text();
+            assert!(
+                message.contains("rgmin_solver_set_cg_probe")
+                    && message.contains(&format!("{length}")),
+                "{message}"
+            );
+        });
+        assert_eq!(calls, probed_calls, "length {length} cleared the probe");
+        assert!((x[0] - probed[0]).abs() < 1e-12, "x={x:?}");
+    }
+    let (cleared, cleared_calls) = one_step(&|session| unsafe {
+        assert_eq!(
+            rgmin_solver_set_cg_probe(session, -0.01),
+            rgmin_status_t::RGMIN_INVALID_PARAMETER
+        );
+        assert_eq!(
+            rgmin_solver_set_cg_probe(session, 0.0),
+            rgmin_status_t::RGMIN_SUCCESS
+        );
+        let message = last_error_text();
+        assert!(message.is_empty(), "clear left {message}");
+    });
+    assert_eq!(cleared_calls, plain_calls, "zero did not clear the probe");
+    assert!((cleared[0] - plain[0]).abs() < 1e-12, "x={cleared:?}");
 }
 
 #[test]

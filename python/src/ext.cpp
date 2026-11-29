@@ -728,7 +728,11 @@ NB_MODULE(_core, m) {
                                     "BFGS and L-BFGS, and ``linesearch=\"ase\"`` runs a port of "
                                     "ASE's line search on those two methods, with ``stpmax`` "
                                     "bounding its step multiplier. Omitting both leaves the "
-                                    "session defaults.")
+                                    "session defaults. ``cg_probe`` is the secant probe length "
+                                    "of a conjugate-gradient method; omitted, that method "
+                                    "line-searches. Zero clears it. A negative, NaN, or "
+                                    "infinite length is rejected and leaves any installed probe "
+                                    "in place. Another method rejects it.")
         .def(
             "__init__",
             [](rgmin::SolverConfig* self, nb::object method, nb::kwargs kwargs) {
