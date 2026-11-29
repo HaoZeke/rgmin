@@ -18,7 +18,7 @@ use rgmin::{
     ScgStepTolerance,
 };
 
-/// The public header's ABI minor is 74.
+/// The public header's ABI minor is 75.
 #[test]
 fn public_c_header_compiles_and_checks_the_abi() {
     consumer::compile_and_run("tests/ffi_smoke.c", "rgmin_public_c_header", &[]);
@@ -61,9 +61,22 @@ fn c_header_updates_a_dense_bfgs_hessian() {
     consumer::compile_and_run("tests/c_bfgs_hessian.c", "rgmin_c_bfgs_hessian", &[]);
 }
 
+/// ABI minor 75. The C consumer checks the hand rank-one update, both
+/// skips, and a null pointer or `n == 0`.
+#[test]
+fn c_header_updates_a_dense_sr1_hessian() {
+    consumer::compile_and_run("tests/c_sr1_hessian.c", "rgmin_c_sr1_hessian", &[]);
+}
+
+/// The exported symbol is a real function, so this pointer probe exits 0.
+#[test]
+fn c_header_links_the_sr1_hessian_probe() {
+    consumer::compile_and_run("tests/c_sr1_probe.c", "rgmin_c_sr1_probe", &[]);
+}
+
 #[test]
 fn c_header_reads_riemannian_cg_through_the_xts_aliases() {
-    assert_eq!(RGMIN_ABI_VERSION_MINOR, 74);
+    assert_eq!(RGMIN_ABI_VERSION_MINOR, 75);
     consumer::compile_and_run("tests/c_xts_rcg.c", "rgmin_c_xts_rcg", &[]);
 }
 

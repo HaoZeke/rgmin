@@ -149,6 +149,7 @@ typedef rgmin_constraints_t xts_constraints_t;
 #define xts_solver_set_require_convergence rgmin_solver_set_require_convergence
 #define xts_backward_error_floor rgmin_backward_error_floor
 #define xts_bfgs_hessian_update rgmin_bfgs_hessian_update
+#define xts_sr1_hessian_update rgmin_sr1_hessian_update
 #define xts_minimize_opts rgmin_minimize_opts
 #define xts_minimize_hess_opts rgmin_minimize_hess_opts
 #define xts_minimize_hvp_opts rgmin_minimize_hvp_opts

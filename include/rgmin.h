@@ -72,8 +72,8 @@ typedef enum rgmin_status_t {
     /** Strict convergence failed. \c x and \c out still hold the report.
      *  ABI minor 55. */
     RGMIN_NOT_CONVERGED = 7,
-    /** Dense BFGS Hessian update left every stored bit unchanged.
-     *  ABI minor 73. */
+    /** Dense Hessian update left every stored bit unchanged.
+     *  ABI minor 73. SR1 returns the same code. */
     RGMIN_HESSIAN_UPDATE_SKIPPED = 8
 } rgmin_status_t;
 
@@ -85,7 +85,7 @@ typedef struct rgmin_abi_stamp_t {
 } rgmin_abi_stamp_t;
 
 #define RGMIN_ABI_VERSION_MAJOR 1
-#define RGMIN_ABI_VERSION_MINOR 74
+#define RGMIN_ABI_VERSION_MINOR 75
 /* 37 linesearch, 38 lbfgs_direction, 39 rgmin_lowest_eigenpairs.
  * 40 is the 0.6.0 union with the 0.5.2 C surface.
  * 41 rgmin_manifold_handle_t, 42 rgmin_lowest_eigenpairs_ex,
@@ -133,7 +133,9 @@ typedef struct rgmin_abi_stamp_t {
  *    RGMIN_HESSIAN_UPDATE_SKIPPED (8, after RGMIN_NOT_CONVERGED).
  *    No struct changes, so the layout revision stays 7.
  * 74 rgmin_solver_set_cg_probe. No struct changes, so the layout
- *    revision stays 7. */
+ *    revision stays 7.
+ * 75 rgmin_sr1_hessian_update, the dense SR1 Hessian update.
+ *    No struct changes, so the layout revision stays 7. */
 #define RGMIN_ABI_LAYOUT_REVISION 7
 /* Layout revision 7. rgmin_control_t is maxiter, gtol, istep, memory,
  * maxmove, noise_eps, noise_c, require_convergence, noise_eps_f.
@@ -1996,6 +1998,29 @@ rgmin_status_t rgmin_lowest_eigenpairs_projected(
  *  ABI minor 73. */
 rgmin_status_t rgmin_bfgs_hessian_update(int64_t n, double *hessian, const double *step,
                                          const double *gradient_change);
+
+/** Dense SR1 update of a Hessian (Nocedal and Wright 6.24).
+ *  \a hessian is row-major \a n by \a n and is updated in place.
+ *  \a step and \a gradient_change each have length \a n.
+ *  With \a d equal to \a gradient_change minus \a hessian times
+ *  \a step, the update adds the outer product of \a d with itself
+ *  divided by the product of \a d and \a step.
+ *  Returns \c RGMIN_SUCCESS when a stored bit changes. Returns
+ *  \c RGMIN_HESSIAN_UPDATE_SKIPPED, and leaves the buffer unchanged,
+ *  when the absolute value of that product is at most 1e-12, when
+ *  that absolute value is below 1e-8 times the Euclidean length of
+ *  \a d times the Euclidean length of \a step, when \a step or
+ *  \a gradient_change is not finite, when the product is not finite,
+ *  or when the correction writes the same bits. The lengths are the
+ *  ones \c sr1_hessian_update uses, and the product is the one that
+ *  function forms.
+ *  Returns \c RGMIN_INVALID_PARAMETER when \a n is not positive or a
+ *  pointer is NULL. \c rgmin_last_error names that refusal. An \a n
+ *  whose matrix does not fit returns \c RGMIN_INTERNAL_ERROR, and
+ *  \c rgmin_last_error names that failure.
+ *  ABI minor 75. */
+rgmin_status_t rgmin_sr1_hessian_update(int64_t n, double *hessian, const double *step,
+                                        const double *gradient_change);
 /** @} */
 
 #ifdef __cplusplus

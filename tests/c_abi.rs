@@ -25,8 +25,8 @@ use rgmin::ffi::{
     rgmin_solver_set_fixed_h0, rgmin_solver_set_gromacs_cg, rgmin_solver_set_gromacs_lbfgs,
     rgmin_solver_set_gromacs_steep, rgmin_solver_set_quickmin_cell,
     rgmin_solver_set_quickmin_variant, rgmin_solver_step, rgmin_solver_step_fg,
-    rgmin_solver_step_hvp, rgmin_status_t, rgmin_stop_t, rgmin_tensor_borrow_cpu_f64,
-    rgmin_tensor_free,
+    rgmin_solver_step_hvp, rgmin_sr1_hessian_update, rgmin_status_t, rgmin_stop_t,
+    rgmin_tensor_borrow_cpu_f64, rgmin_tensor_free,
 };
 use rgpot_core::eindir::{rgpot_potential_free_eindir, rgpot_potential_new_eindir};
 use rgpot_core::status::rgpot_status_t;
@@ -1265,6 +1265,7 @@ fn lowest_eigenpair_elpa_is_unavailable() {
     assert_eq!(status, rgmin_status_t::RGMIN_UNAVAILABLE);
 }
 
+/// ABI minor 75 adds `rgmin_sr1_hessian_update`.
 /// ABI minor 74 adds `rgmin_solver_set_cg_probe`.
 /// ABI minor 73 adds `rgmin_bfgs_hessian_update`.
 /// ABI minor 72 adds `rgmin_solver_set_highs_time_limit` and
@@ -1306,7 +1307,7 @@ fn lowest_eigenpair_elpa_is_unavailable() {
 fn abi_stamp_identifies_this_optimizer_layout() {
     let stamp = rgmin_abi_stamp();
     assert_eq!(stamp.abi_major, 1);
-    assert_eq!(stamp.abi_minor, 74);
+    assert_eq!(stamp.abi_minor, 75);
     assert_eq!(stamp.layout_revision, 7);
     assert_eq!(rgmin_stop_t::RGMIN_STOP_LINE_SEARCH_ROUNDING as i32, 9);
     assert_eq!(unsafe { rgmin_abi_compatible(&stamp) }, 1);
@@ -6363,4 +6364,180 @@ fn bfgs_hessian_update_skips_the_length_16_identity_straddle() {
     assert!(bits_eq(&h, &saved));
     assert_eq!(c_bfgs(&mut h, &s, &s), skip);
     assert!(bits_eq(&h, &saved));
+}
+
+fn c_sr1(h: &mut [f64], s: &[f64], y: &[f64]) -> rgmin_status_t {
+    let n = i64::try_from(s.len()).unwrap();
+    assert_eq!(y.len(), s.len());
+    assert_eq!(h.len(), s.len() * s.len());
+    unsafe { rgmin_sr1_hessian_update(n, h.as_mut_ptr(), s.as_ptr(), y.as_ptr()) }
+}
+
+/// `B + d d^T / (d . s)` on the 3 by 3 identity, with `d = y - B s`.
+/// The C update matches that hand product bit for bit.
+#[test]
+fn sr1_hessian_update_matches_the_hand_rank_one() {
+    let mut h: Vec<f64> = vec![0.0; 9];
+    for i in 0..3 {
+        h[i * 3 + i] = 1.0;
+    }
+    let s = [1.0, 0.0, 0.0];
+    let y = [2.0, 1.0, 0.5];
+    let d = [1.0, 1.0, 0.5];
+    let ds = 1.0;
+    let mut want = h.clone();
+    for i in 0..3 {
+        for j in 0..3 {
+            want[i * 3 + j] += d[i] * d[j] / ds;
+        }
+    }
+    assert_eq!(want[0].to_bits(), 2.0f64.to_bits());
+    assert_eq!(want[1].to_bits(), 1.0f64.to_bits());
+    assert_eq!(want[2].to_bits(), 0.5f64.to_bits());
+    assert_eq!(want[4].to_bits(), 2.0f64.to_bits());
+    assert_eq!(want[5].to_bits(), 0.5f64.to_bits());
+    assert_eq!(want[8].to_bits(), 1.25f64.to_bits());
+    assert_eq!(c_sr1(&mut h, &s, &y), rgmin_status_t::RGMIN_SUCCESS);
+    assert!(bits_eq(&h, &want), "c {h:?} hand {want:?}");
+    assert!(symmetric(&h));
+}
+
+/// `|d . s|` at most 1e-12, and `|d . s|` below `1e-8 |d| |s|`, each
+/// leave the buffer bit-identical. One ulp above the absolute floor
+/// is written.
+#[test]
+fn sr1_hessian_update_skips_both_curvature_floors() {
+    let axis = [1.0, 0.0];
+    let mut h = [0.0, 0.0, 0.0, 7.5];
+    let saved = h;
+    assert_eq!(
+        c_sr1(&mut h, &axis, &[1e-12, 0.0]),
+        rgmin_status_t::RGMIN_HESSIAN_UPDATE_SKIPPED
+    );
+    assert!(bits_eq(&h, &saved));
+
+    assert_eq!(
+        c_sr1(&mut h, &axis, &[1e-10, 1.0]),
+        rgmin_status_t::RGMIN_HESSIAN_UPDATE_SKIPPED
+    );
+    assert!(bits_eq(&h, &saved));
+
+    let above = f64::from_bits(1e-12_f64.to_bits() + 1);
+    let mut want = h;
+    want[0] += above * above / above;
+    assert_eq!(
+        c_sr1(&mut h, &axis, &[above, 0.0]),
+        rgmin_status_t::RGMIN_SUCCESS
+    );
+    assert!(bits_eq(&h, &want), "c {h:?} hand {want:?}");
+}
+
+/// A step or gradient change that is not finite is the same skip.
+/// `sr1_hessian_update` returns before it writes.
+#[test]
+fn sr1_hessian_update_skips_a_non_finite_pair() {
+    let mut h = [1.0, 2.0, 3.0, 4.0];
+    let saved = h;
+    assert_eq!(
+        c_sr1(&mut h, &[f64::NAN, 0.0], &[1.0, 0.0]),
+        rgmin_status_t::RGMIN_HESSIAN_UPDATE_SKIPPED
+    );
+    assert!(bits_eq(&h, &saved));
+    assert_eq!(
+        c_sr1(&mut h, &[1.0, 0.0], &[f64::INFINITY, 0.0]),
+        rgmin_status_t::RGMIN_HESSIAN_UPDATE_SKIPPED
+    );
+    assert!(bits_eq(&h, &saved));
+}
+
+/// A null pointer, a negative `n`, or `n == 0` is an invalid parameter.
+/// The buffer stays as the caller passed it, and the last error names
+/// the refusal.
+#[test]
+fn sr1_hessian_update_rejects_null_and_zero_n() {
+    let mut h = [1.0, 2.0, 3.0, 4.0];
+    let s = [1.0, 0.0];
+    let y = [1.0, 0.0];
+    let saved = h;
+    assert_eq!(
+        unsafe { rgmin_sr1_hessian_update(-1, h.as_mut_ptr(), s.as_ptr(), y.as_ptr()) },
+        rgmin_status_t::RGMIN_INVALID_PARAMETER
+    );
+    assert_eq!(last_error_text(), "rgmin_sr1_hessian_update: n < 1");
+    assert_eq!(
+        unsafe { rgmin_sr1_hessian_update(0, h.as_mut_ptr(), s.as_ptr(), y.as_ptr()) },
+        rgmin_status_t::RGMIN_INVALID_PARAMETER
+    );
+    assert_eq!(last_error_text(), "rgmin_sr1_hessian_update: n < 1");
+    assert_eq!(
+        unsafe { rgmin_sr1_hessian_update(2, std::ptr::null_mut(), s.as_ptr(), y.as_ptr()) },
+        rgmin_status_t::RGMIN_INVALID_PARAMETER
+    );
+    assert_eq!(last_error_text(), "rgmin_sr1_hessian_update: null");
+    assert_eq!(
+        unsafe { rgmin_sr1_hessian_update(2, h.as_mut_ptr(), std::ptr::null(), y.as_ptr()) },
+        rgmin_status_t::RGMIN_INVALID_PARAMETER
+    );
+    assert_eq!(last_error_text(), "rgmin_sr1_hessian_update: null");
+    assert_eq!(
+        unsafe { rgmin_sr1_hessian_update(2, h.as_mut_ptr(), s.as_ptr(), std::ptr::null()) },
+        rgmin_status_t::RGMIN_INVALID_PARAMETER
+    );
+    assert_eq!(last_error_text(), "rgmin_sr1_hessian_update: null");
+    assert_eq!(h, saved);
+}
+
+/// `n * n` that does not fit `usize` is an internal error. The call
+/// does not read the buffer, and the last error names the overflow
+/// instead of keeping a stale string.
+#[test]
+fn sr1_hessian_update_rejects_an_n_whose_square_does_not_fit() {
+    let mut h = [1.0, 2.0, 3.0, 4.0];
+    let s = [1.0, 0.0];
+    let y = [1.0, 0.0];
+    let saved = h;
+    assert_eq!(
+        unsafe { rgmin_sr1_hessian_update(-1, h.as_mut_ptr(), s.as_ptr(), y.as_ptr()) },
+        rgmin_status_t::RGMIN_INVALID_PARAMETER
+    );
+    assert_eq!(last_error_text(), "rgmin_sr1_hessian_update: n < 1");
+    let n = 1i64 << (usize::BITS / 2);
+    assert_eq!(
+        unsafe { rgmin_sr1_hessian_update(n, h.as_mut_ptr(), s.as_ptr(), y.as_ptr()) },
+        rgmin_status_t::RGMIN_INTERNAL_ERROR
+    );
+    assert_eq!(last_error_text(), "rgmin_sr1_hessian_update: n*n overflows");
+    assert_eq!(h, saved);
+}
+
+/// `n = 2^30`. On a 64-bit `usize` the square fits and the byte length
+/// does not fit in `isize`, so the entry returns before it forms a
+/// slice. On a 32-bit `usize` the square itself does not fit.
+#[test]
+fn sr1_hessian_update_rejects_an_n_whose_matrix_does_not_fit() {
+    let mut h = [1.0, 2.0, 3.0, 4.0];
+    let s = [1.0, 0.0];
+    let y = [1.0, 0.0];
+    let saved = h;
+    assert_eq!(
+        unsafe { rgmin_sr1_hessian_update(-1, h.as_mut_ptr(), s.as_ptr(), y.as_ptr()) },
+        rgmin_status_t::RGMIN_INVALID_PARAMETER
+    );
+    assert_eq!(last_error_text(), "rgmin_sr1_hessian_update: n < 1");
+    let n = 1i64 << 30;
+    let nu = usize::try_from(n).expect("2^30 fits");
+    let want = match nu.checked_mul(nu) {
+        Some(len) => {
+            let bytes = len.checked_mul(std::mem::size_of::<f64>());
+            assert!(bytes.is_none_or(|count| count > isize::MAX as usize));
+            "rgmin_sr1_hessian_update: matrix does not fit"
+        }
+        None => "rgmin_sr1_hessian_update: n*n overflows",
+    };
+    assert_eq!(
+        unsafe { rgmin_sr1_hessian_update(n, h.as_mut_ptr(), s.as_ptr(), y.as_ptr()) },
+        rgmin_status_t::RGMIN_INTERNAL_ERROR
+    );
+    assert_eq!(last_error_text(), want);
+    assert_eq!(h, saved);
 }

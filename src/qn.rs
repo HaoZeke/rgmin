@@ -599,6 +599,10 @@ pub(crate) fn solve_dense(a: &Array2<f64>, rhs: &Array1<f64>) -> Option<Array1<f
 }
 
 /// Direct SR1: `B += δ δᵀ / (δᵀ s)`, `δ = y - Bs` (Nocedal-Wright 6.24).
+///
+/// Leaves `b` unchanged when `s` or `y` is not finite, when `δᵀ s` is
+/// not finite, when `|δᵀ s|` is at most 1e-12, or when `|δᵀ s|` is
+/// below `1e-8 |δ| |s|`.
 pub(crate) fn sr1_hessian_update(b: &mut Array2<f64>, s: &Array1<f64>, y: &Array1<f64>) {
     if s.iter().any(|v| !v.is_finite()) || y.iter().any(|v| !v.is_finite()) {
         return;
@@ -672,6 +676,75 @@ mod update_tests {
             "secant failed: Bs = {bs:?}"
         );
         assert!((b[(0, 1)] - b[(1, 0)]).abs() < 1e-12);
+    }
+
+    /// `B + d dᵀ / (d·s)` on a 3 by 3 identity, `d = y - Bs`.
+    /// The stored bits match that hand product. `|d·s|` at the 1e-12
+    /// floor, and `|d·s|` below `1e-8 |d| |s|`, each leave the matrix
+    /// bit-identical. One ulp above the absolute floor is written.
+    #[test]
+    fn sr1_update_matches_the_hand_rank_one_and_skips_both_floors() {
+        let start = Array2::<f64>::eye(3);
+        let s = array![1.0, 0.0, 0.0];
+        let y = array![2.0, 1.0, 0.5];
+        let d = [1.0, 1.0, 0.5];
+        let ds = 1.0;
+        let mut expect = start.clone();
+        for i in 0..3 {
+            for j in 0..3 {
+                expect[(i, j)] += d[i] * d[j] / ds;
+            }
+        }
+        assert_eq!(expect[(0, 0)].to_bits(), 2.0f64.to_bits());
+        assert_eq!(expect[(0, 1)].to_bits(), 1.0f64.to_bits());
+        assert_eq!(expect[(0, 2)].to_bits(), 0.5f64.to_bits());
+        assert_eq!(expect[(1, 1)].to_bits(), 2.0f64.to_bits());
+        assert_eq!(expect[(1, 2)].to_bits(), 0.5f64.to_bits());
+        assert_eq!(expect[(2, 2)].to_bits(), 1.25f64.to_bits());
+        let mut got = start.clone();
+        sr1_hessian_update(&mut got, &s, &y);
+        assert_eq!(bits_of(&got), bits_of(&expect));
+
+        let axis = array![1.0, 0.0];
+        let mut absolute = array![[0.0, 0.0], [0.0, 7.5]];
+        let floor_y = array![1e-12, 0.0];
+        let delta = &floor_y - &absolute.dot(&axis);
+        let prod = delta.dot(&axis);
+        let rel = 1e-8 * l2(&delta) * l2(&axis);
+        assert!(prod.abs() <= 1e-12);
+        assert!(prod.abs() >= rel);
+        let saved = bits_of(&absolute);
+        sr1_hessian_update(&mut absolute, &axis, &floor_y);
+        assert_eq!(bits_of(&absolute), saved);
+
+        let mut relative = array![[0.0, 0.0], [0.0, 7.5]];
+        let off = array![1e-10, 1.0];
+        let delta = &off - &relative.dot(&axis);
+        let prod = delta.dot(&axis);
+        let rel = 1e-8 * l2(&delta) * l2(&axis);
+        assert!(prod.abs() > 1e-12);
+        assert!(prod.abs() < rel);
+        let saved = bits_of(&relative);
+        sr1_hessian_update(&mut relative, &axis, &off);
+        assert_eq!(bits_of(&relative), saved);
+
+        let above = f64::from_bits(1e-12_f64.to_bits() + 1);
+        let mut lifted = array![[0.0, 0.0], [0.0, 7.5]];
+        let y_above = array![above, 0.0];
+        let delta = &y_above - &lifted.dot(&axis);
+        let prod = delta.dot(&axis);
+        let rel = 1e-8 * l2(&delta) * l2(&axis);
+        assert!(prod.abs() > 1e-12);
+        assert!(prod.abs() >= rel);
+        let mut expect = lifted.clone();
+        expect[(0, 0)] += delta[0] * delta[0] / prod;
+        sr1_hessian_update(&mut lifted, &axis, &y_above);
+        assert_eq!(bits_of(&lifted), bits_of(&expect));
+        assert_ne!(lifted[(0, 0)].to_bits(), 0.0f64.to_bits());
+    }
+
+    fn bits_of(m: &Array2<f64>) -> Vec<u64> {
+        m.iter().map(|v| v.to_bits()).collect()
     }
 
     /// A repeat of a pair the update already meets has a zero curvature

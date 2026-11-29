@@ -104,7 +104,7 @@ Objects
 ``rgmin_solver_create`` / ``rgmin_solver_step`` / ``rgmin_solver_free``
     The session half of the waist.
     Callbacks are arguments of each step, not stored on the handle.
-    ``include/rgmin.h`` sets ``abi_major`` 1, ``abi_minor`` 74 and
+    ``include/rgmin.h`` sets ``abi_major`` 1, ``abi_minor`` 75 and
     ``layout_revision`` 7.
     Minor 49 adds ``StopReason`` on the report, the opt-in unmet-stop
     error, and the backward-error polish. A zero iteration budget
@@ -150,6 +150,18 @@ Objects
     the formula writes the same bits. A stored bit that changes returns
     ``RGMIN_SUCCESS``. The curvature product is ``vecops::dot``. No struct
     changes, so the layout revision stays 7.
+    Minor 75 adds ``rgmin_sr1_hessian_update``, the dense SR1 Hessian
+    update of Nocedal and Wright equation 6.24. The matrix is row-major
+    and updated in place. With ``d = y - B s`` the call returns
+    ``RGMIN_HESSIAN_UPDATE_SKIPPED`` and leaves the buffer unchanged when
+    the absolute value of ``d . s`` is at most 1e-12, when that absolute
+    value is below ``1e-8 |d| |s|``, when the step or the gradient change
+    is not finite, when ``d . s`` is not finite, or when the correction
+    writes the same bits. A stored bit that changes returns
+    ``RGMIN_SUCCESS``. The lengths are ``vecops::nrm2`` and the product is
+    the one ``sr1_hessian_update`` forms. The entry calls
+    ``sr1_hessian_update``. No struct changes, so the layout revision
+    stays 7.
     ``rgmin_abi_compatible`` checks the major version and the layout revision only.
 
 ``DistanceConstraints``

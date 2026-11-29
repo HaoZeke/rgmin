@@ -238,7 +238,7 @@ entry. Its errors name the symbol the host called, in
 
 SCG takes the same one-shot shape.
 Conjugacy is a field on ``rgmin_scg_params_t``, not a different entry point.
-Stamp is 1.73.7 (``xts_abi_compatible`` still checks major and layout only).
+Stamp is 1.75.7 (``xts_abi_compatible`` still checks major and layout only).
 ``rgmin_lowest_eigenpair`` takes a typed ``rgmin_eigen_params_t`` (closed ``rgmin_eigen_kind_t``, no string).
 Unlinked kinds return ``RGMIN_UNAVAILABLE``.
 ``rgmin_lowest_eigenpairs`` is the block LOBPCG solver for the k lowest pairs (Knyazev 2001).
@@ -484,6 +484,31 @@ changes, so the layout revision stays 7.
 ``xts_bfgs_hessian_update`` is the alias, and
 ``XTS_HESSIAN_UPDATE_SKIPPED`` names the skip.
 ``rgmin::Status::HessianUpdateSkipped`` is the C++ name.
+
+Dense SR1 Hessian
+~~~~~~~~~~~~~~~~~
+
+``rgmin_sr1_hessian_update(n, hessian, step, gradient_change)`` applies
+Nocedal and Wright equation 6.24 to a Hessian approximation.
+``hessian`` is row-major ``n`` by ``n`` and is updated in place. ``step`` and
+``gradient_change`` each have length ``n``. With ``d = y - B s`` the update
+adds the outer product of ``d`` with itself divided by ``d . s``. The
+call returns ``RGMIN_SUCCESS`` (0) when a stored bit changes. It
+returns ``RGMIN_HESSIAN_UPDATE_SKIPPED`` (8) and leaves the buffer
+unchanged when the absolute value of ``d . s`` is at most ``1e-12``, when
+that absolute value is below ``1e-8 |d| |s|``, when ``step`` or
+``gradient_change`` is not finite, when ``d . s`` is not finite, or when
+the correction writes the same bits. ``|d|`` and ``|s|`` are
+``vecops::nrm2``, the lengths ``sr1_hessian_update`` uses, and ``d . s`` is
+the product that function forms. It returns ``RGMIN_INVALID_PARAMETER``
+(1) when ``n`` is not positive or a pointer is null, and
+``rgmin_last_error`` names that refusal. An ``n`` whose matrix does not
+fit returns ``RGMIN_INTERNAL_ERROR``, and ``rgmin_last_error`` names that
+failure. The entry calls ``sr1_hessian_update``, so there is one copy
+of the formula. Check ``rgmin_abi_stamp().abi_minor >= 75`` before
+calling it. No struct changes, so the layout revision stays 7.
+``xts_sr1_hessian_update`` is the alias.
+``rgmin::Status::HessianUpdateSkipped`` is the C++ name of the skip.
 
 C++
 ~~~

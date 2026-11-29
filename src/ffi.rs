@@ -24,6 +24,7 @@ use ndarray::{Array1, Array2, ArrayView1, ArrayView2};
 
 use crate::holonomic::{ConstraintError, ConstraintSolver, DistanceConstraints};
 use crate::precon::{ExpParams, ExpState, Neighbours};
+use crate::qn::sr1_hessian_update;
 use crate::qn_irc::bfgs_hessian_update;
 use crate::{
     Accept, ApplyBlockPreconditioner, ApplyHessian, Conjugacy, Control, DirectionalCurvature,
@@ -60,8 +61,8 @@ pub enum rgmin_status_t {
     /// Strict convergence failed. `x` and `out` still hold the report.
     /// ABI minor 55.
     RGMIN_NOT_CONVERGED = 7,
-    /// Dense BFGS Hessian update left every stored bit unchanged.
-    /// ABI minor 73.
+    /// Dense Hessian update left every stored bit unchanged.
+    /// ABI minor 73. SR1 returns the same code.
     RGMIN_HESSIAN_UPDATE_SKIPPED = 8,
 }
 
@@ -108,7 +109,7 @@ pub struct rgmin_abi_stamp_t {
 }
 
 pub const RGMIN_ABI_VERSION_MAJOR: u16 = 1;
-pub const RGMIN_ABI_VERSION_MINOR: u16 = 74;
+pub const RGMIN_ABI_VERSION_MINOR: u16 = 75;
 pub const RGMIN_ABI_LAYOUT_REVISION: u16 = 7;
 
 /// Method tag. Keep this a closed C enum; Rust [`Method`] is the source.
@@ -9704,6 +9705,94 @@ pub unsafe extern "C" fn rgmin_bfgs_hessian_update(
             set_last_error("rgmin_bfgs_hessian_update: layout");
             return rgmin_status_t::RGMIN_INTERNAL_ERROR;
         };
+        let dst = unsafe { slice::from_raw_parts_mut(hessian, len) };
+        dst.copy_from_slice(updated);
+        rgmin_status_t::RGMIN_SUCCESS
+    })
+}
+
+/// Dense SR1 update of a Hessian, Nocedal-Wright 6.24.
+///
+/// This calls `sr1_hessian_update`. `hessian` is row-major `n` by `n`
+/// and is updated in place. `step` and `gradient_change` each have
+/// length `n`. With `d = y - B s` the update adds the outer product of
+/// `d` with itself divided by `d . s`.
+///
+/// Returns [`rgmin_status_t::RGMIN_SUCCESS`] when a stored bit changes.
+/// Returns [`rgmin_status_t::RGMIN_HESSIAN_UPDATE_SKIPPED`] and leaves
+/// the buffer unchanged when `sr1_hessian_update` leaves every stored
+/// bit unchanged: `|d . s|` is at most 1e-12, `|d . s|` is below
+/// `1e-8 |d| |s|`, `step` or `gradient_change` is not finite, `d . s`
+/// is not finite, or the correction writes the same bits. `|d|` and
+/// `|s|` are [`crate::vecops::nrm2`], the lengths the update uses, and
+/// `d . s` is the product that function forms. Returns
+/// [`rgmin_status_t::RGMIN_INVALID_PARAMETER`] when `n` is not
+/// positive or a pointer is null, and [`rgmin_last_error`] names that
+/// refusal. An `n` whose matrix does not fit returns
+/// [`rgmin_status_t::RGMIN_INTERNAL_ERROR`], and [`rgmin_last_error`]
+/// names that failure. ABI minor 75. No struct changes, so the
+/// layout revision stays 7.
+///
+/// # Safety
+/// `hessian` is null or holds `n * n` writable doubles. `step` and
+/// `gradient_change` are null or hold `n` readable doubles. The three
+/// regions may alias; the call reads them before it writes `hessian`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rgmin_sr1_hessian_update(
+    n: i64,
+    hessian: *mut f64,
+    step: *const f64,
+    gradient_change: *const f64,
+) -> rgmin_status_t {
+    ffi_status("rgmin_sr1_hessian_update", || {
+        if n < 1 {
+            set_last_error("rgmin_sr1_hessian_update: n < 1");
+            return rgmin_status_t::RGMIN_INVALID_PARAMETER;
+        }
+        if hessian.is_null() || step.is_null() || gradient_change.is_null() {
+            set_last_error("rgmin_sr1_hessian_update: null");
+            return rgmin_status_t::RGMIN_INVALID_PARAMETER;
+        }
+        let Ok(n) = usize::try_from(n) else {
+            set_last_error("rgmin_sr1_hessian_update: n does not fit");
+            return rgmin_status_t::RGMIN_INTERNAL_ERROR;
+        };
+        let Some(len) = n.checked_mul(n) else {
+            set_last_error("rgmin_sr1_hessian_update: n*n overflows");
+            return rgmin_status_t::RGMIN_INTERNAL_ERROR;
+        };
+        let Some(bytes) = len.checked_mul(std::mem::size_of::<f64>()) else {
+            set_last_error("rgmin_sr1_hessian_update: matrix does not fit");
+            return rgmin_status_t::RGMIN_INTERNAL_ERROR;
+        };
+        if bytes > isize::MAX as usize {
+            set_last_error("rgmin_sr1_hessian_update: matrix does not fit");
+            return rgmin_status_t::RGMIN_INTERNAL_ERROR;
+        }
+        let raw = unsafe { slice::from_raw_parts(hessian, len) };
+        let saved: Vec<u64> = raw.iter().map(|value| value.to_bits()).collect();
+        let mut matrix = match Array2::from_shape_vec((n, n), raw.to_vec()) {
+            Ok(matrix) => matrix,
+            Err(_) => {
+                set_last_error("rgmin_sr1_hessian_update: shape");
+                return rgmin_status_t::RGMIN_INTERNAL_ERROR;
+            }
+        };
+        let step = Array1::from(unsafe { slice::from_raw_parts(step, n) }.to_vec());
+        let gradient_change =
+            Array1::from(unsafe { slice::from_raw_parts(gradient_change, n) }.to_vec());
+        sr1_hessian_update(&mut matrix, &step, &gradient_change);
+        let Some(updated) = matrix.as_slice() else {
+            set_last_error("rgmin_sr1_hessian_update: layout");
+            return rgmin_status_t::RGMIN_INTERNAL_ERROR;
+        };
+        if updated
+            .iter()
+            .zip(saved.iter())
+            .all(|(value, bits)| value.to_bits() == *bits)
+        {
+            return rgmin_status_t::RGMIN_HESSIAN_UPDATE_SKIPPED;
+        }
         let dst = unsafe { slice::from_raw_parts_mut(hessian, len) };
         dst.copy_from_slice(updated);
         rgmin_status_t::RGMIN_SUCCESS

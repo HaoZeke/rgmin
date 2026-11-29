@@ -4,6 +4,7 @@
 # ABI minor 72 adds rgmin_solver_set_highs_time_limit and rgmin_solver_highs_timeouts.
 # ABI minor 73 adds rgmin_bfgs_hessian_update.
 # ABI minor 74 adds rgmin_solver_set_cg_probe.
+# ABI minor 75 adds rgmin_sr1_hessian_update.
 rgmin_abi_compatible
 rgmin_abi_stamp
 rgmin_backward_error_floor
@@ -191,6 +192,7 @@ rgmin_solver_step_hess
 rgmin_solver_step_hess_fg
 rgmin_solver_step_hvp
 rgmin_solver_steps
+rgmin_sr1_hessian_update
 rgmin_tensor_borrow_cpu_f64
 rgmin_tensor_free
 rgmin_version
