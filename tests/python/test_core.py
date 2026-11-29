@@ -48,12 +48,32 @@ def test_riemannian_cg_round_trip() -> None:
 def test_cg_probe_is_only_for_conjugate_gradients() -> None:
     with pytest.raises(ValueError, match="cg_probe"):
         rgmin.SolverConfig("lbfgs", cg_probe=0.01)
-    config = rgmin.SolverConfig("polak_ribiere", cg_probe=0.01, maxiter=4)
+    config = rgmin.SolverConfig(
+        "polak_ribiere", cg_probe=0.01, maxiter=4, istep=0.2
+    )
     assert "cg_probe" in rgmin.SolverConfig.valid_options()
-    solver = rgmin.Solver(4, config)
-    x = np.array([1.0, -1.0, 0.5, 2.0])
-    report = solver.step(_quad, x)
+    solver = rgmin.Solver(3, config)
+
+    def well(x: np.ndarray) -> tuple[float, np.ndarray]:
+        r2 = float(x @ x)
+        return -0.5 * r2 + 0.25 * r2 * r2, x * (r2 - 1.0)
+
+    calls = {"n": 0}
+
+    def counted(x: np.ndarray) -> tuple[float, np.ndarray]:
+        calls["n"] += 1
+        return well(x)
+
+    point = np.array([0.1, 0.0, 0.0])
+    report = solver.step(counted, point)
+    probed = calls["n"]
+    assert abs(float(point[0]) - 0.3) < 1e-8
     assert np.isfinite(report.value)
+    calls["n"] = 0
+    plain = rgmin.Solver(3, rgmin.SolverConfig("polak_ribiere", maxiter=4, istep=0.2))
+    other = np.array([0.1, 0.0, 0.0])
+    plain.step(counted, other)
+    assert calls["n"] != probed
 
 
 def test_cg_probe_rejects_a_bad_length() -> None:

@@ -557,13 +557,25 @@ and Henkelman 2008,
 `10.1063/1.2841941 <https://doi.org/10.1063/1.2841941>`_).
 ``minimize_eon_cg`` takes this probe inside its client step.
 The stored direction is ``-P^{-1} g + β d``, so Hager and Zhang,
-Hestenes and Stiefel, and Dai and Yuan read an unscaled ``d``. On a
-curved session both gradients are the tangent gradients. A refused
-trial or an uphill direction restarts from steepest descent, with the
+Hestenes and Stiefel, and Dai and Yuan read an unscaled ``d``. The unit direction has length 1 in the manifold metric. On a
+curved session the direction and the probe are projected onto the
+tangent space, both gradients are the Riemannian gradients, and each
+slope is the metric inner product of that gradient with the
+retraction velocity. Sphere and Stiefel use the induced Euclidean
+metric. After an accepted step the next direction is built from the
+preconditioned Riemannian gradient, and the downhill test uses the
+same metric. A positive-curvature step is still clipped by the
+session caps. For f = x\ :sup:`2`\/2 at x = 1 and probe 1e-6 the Newton
+length is 1. The default per-atom cap of 0.2 leaves x at 0.8. With
+both caps cleared, x lands at 0, and a refused trial or an uphill
+direction restarts from steepest descent, with the
 next coefficient zero. Curvature that is not positive and finite uses
-a positive finite per-atom cap, then the Euclidean cap, then ``istep``
-times the direction length, and the direction norm when that length is
-not positive and finite. Zero clears the probe. A negative, NaN, or
+a positive finite per-atom cap as the coefficient of the unit
+direction, then the Euclidean cap, then ``istep``
+times the Euclidean length of the direction, and the direction norm
+when that length is not positive and finite. On a flat kind that
+coefficient is the Euclidean length of the whole step, not the
+largest-atom scaling of the trial clip. Zero clears the probe. A negative, NaN, or
 infinite length is rejected and leaves any installed probe in place.
 The probe is off by default, and that
 path line-searches. GROMACS CG and Riemannian CG keep their own steps.

@@ -1282,20 +1282,35 @@ rgmin_status_t rgmin_solver_set_linesearch(rgmin_solver_t *solver,
  *  finite \c length takes one extra gradient per step at that distance
  *  along the unit search direction and steps by the one-dimensional
  *  Newton length (Sheppard, Terrell, and Henkelman, J. Chem. Phys. 128,
- *  134106 (2008), https://doi.org/10.1063/1.2841941). On a curved
- *  session both gradients are the tangent gradients. Curvature that is
- *  not positive and finite uses a positive finite per-atom cap, then
- *  the Euclidean \c maxmove cap, then \c istep times the direction
- *  length. When that length is not positive and finite, the step uses
- *  the norm of the direction. A direction that is not strictly
- *  downhill, or a trial replaced by the steepest fallback, restarts
- *  from steepest descent in the installed metric. Zero clears the
- *  probe and returns success. A negative, NaN, or infinite length
- *  returns \c RGMIN_INVALID_PARAMETER and leaves any installed probe
- *  in place. \ref rgmin_last_error names this function and the value.
- *  A successful call clears a stale error. Other methods, GROMACS CG,
- *  Riemannian CG, and a constrained session ignore it. Returns 0, or
- *  1 on a null solver or a rejected length. ABI minor 74. */
+ *  134106 (2008), https://doi.org/10.1063/1.2841941). The unit direction
+ *  has length 1 in the manifold metric. On a curved session the
+ *  direction and the probe are projected onto the tangent space, both
+ *  gradients are the Riemannian gradients, and each slope is the metric
+ *  inner product of that gradient with the retraction velocity. Sphere
+ *  and Stiefel use the induced Euclidean metric. After an accepted step
+ *  the next direction is built from the preconditioned Riemannian
+ *  gradient. A
+ *  positive-curvature step is still clipped by the session caps. For
+ *  f = x^2/2 at x = 1 and probe 1e-6 the Newton length is 1, the
+ *  default per-atom cap 0.2 leaves x at 0.8, and clearing both caps
+ *  leaves x at 0. Curvature that is not positive and finite uses a
+ *  positive finite per-atom cap as the coefficient of the unit
+ *  direction, then the Euclidean \c maxmove cap, then \c istep times
+ *  the Euclidean length of the direction. When that length is not
+ *  positive and finite, the step uses the norm of the direction. On a
+ *  flat kind that coefficient is the Euclidean length of the whole
+ *  step, not the largest-atom scaling of the trial clip. A direction
+ *  that is not strictly downhill, or a trial replaced by the steepest
+ *  fallback, restarts from steepest descent in the installed metric.
+ *  Zero clears the probe and returns success. A negative, NaN, or
+ *  infinite length returns \c RGMIN_INVALID_PARAMETER and leaves any
+ *  installed probe in place. \ref rgmin_last_error names this function
+ *  and the value. A successful call clears a stale error. GROMACS CG,
+ *  Riemannian CG, and a constrained session ignore the length. This
+ *  function stores it and other methods do not read it. The C++
+ *  SolverConfig option and both Python bindings reject a method that
+ *  is not nonlinear CG. Returns 0, or 1 on a null solver or a rejected
+ *  length. ABI minor 74. */
 rgmin_status_t rgmin_solver_set_cg_probe(rgmin_solver_t *solver, double length);
 
 

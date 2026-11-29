@@ -251,26 +251,149 @@ fn nlcg_steepest(z: &Array1<f64>, accept: Accept, istep: f64) -> Array1<f64> {
 }
 
 /// True when `dir` is a strict descent direction for `grad`.
-fn strictly_downhill(grad: &Array1<f64>, dir: &Array1<f64>) -> bool {
-    crate::vecops::dot(grad.view(), dir.view()).partial_cmp(&0.0) == Some(std::cmp::Ordering::Less)
+///
+/// A flat kind uses the ambient product. A curved kind uses
+/// [`Manifold::inner`] at `x`, which is the directional derivative when
+/// `grad` is the Riemannian gradient.
+fn metric_downhill(
+    manifold: &ManifoldKind,
+    x: &Array1<f64>,
+    grad: &Array1<f64>,
+    dir: &Array1<f64>,
+) -> bool {
+    let slope = if manifold.is_flat() {
+        crate::vecops::dot(grad.view(), dir.view())
+    } else {
+        manifold.inner(x, grad, dir)
+    };
+    slope.partial_cmp(&0.0) == Some(std::cmp::Ordering::Less)
+}
+
+/// Replace `dir` with its tangent projection on a curved kind.
+///
+/// [`Manifold::to_tangent`] is that projection. On the Poincare ball it is
+/// the identity: [`Manifold::project`] there rescales a Euclidean gradient
+/// and is not the projection of a search direction. A flat kind is left
+/// unchanged, so the Euclidean probe keeps the stored direction.
+fn project_search_direction(manifold: &ManifoldKind, x: &Array1<f64>, dir: &mut Array1<f64>) {
+    if !manifold.is_flat() {
+        *dir = manifold.to_tangent(x, dir);
+    }
+}
+
+/// Derivative of `t -> retract(x, t * unit)` at `t`, as a tangent vector.
+///
+/// Two Richardson steps on a central difference. `unit` has length 1 in
+/// the manifold metric, and the retraction parameter is that metric
+/// length, so the width is a fraction of [`Manifold::norm`] of `unit`.
+/// An embedding length such as `1e-4 * ||point||_2` leaves the linear
+/// regime when the point is far from the origin. The width is at least
+/// `1e-4` metric lengths, so a probe of `1e-6` does not lose the slope
+/// to cancellation, and the `h^2` and `h^4` terms cancel.
+///
+/// On the hyperboloid the retraction then rescales the exponential onto
+/// the sheet. Far from the origin that correction is larger than the
+/// metric width, and a coordinate difference follows the rescaling. The
+/// probe is therefore the exponential image itself, and the velocity is
+/// its derivative `n sinh(n t) x + cosh(n t) u`, with `n` the metric
+/// norm of `u`, projected at that image.
+///
+/// This is the transport of `unit` along the retraction: the metric
+/// product of the probe gradient with it is the slope of the pulled-back
+/// cost.
+fn retraction_velocity(
+    manifold: &ManifoldKind,
+    x: &Array1<f64>,
+    unit: &Array1<f64>,
+    point: &Array1<f64>,
+    t: f64,
+) -> Array1<f64> {
+    if let ManifoldKind::Hyperbolic = manifold {
+        let n_u = manifold.norm(x, unit).max(1e-16);
+        let s = t * n_u;
+        let vel = x * (n_u * s.sinh()) + unit * s.cosh();
+        return manifold.to_tangent(point, &vel);
+    }
+    let at = |s: f64| manifold.retract(x, &(unit * s));
+    let diff = |eps: f64| (&at(t + eps) - &at(t - eps)) / (2.0 * eps);
+    let metric = manifold.norm(x, unit).max(1e-16);
+    let eps = (t.abs() * 0.25).clamp(1e-4 * metric, 1e-2 * metric);
+    let coarse = diff(eps);
+    let mid = diff(eps * 0.5);
+    let fine = diff(eps * 0.25);
+    let cancel = |wide: &Array1<f64>, narrow: &Array1<f64>, factor: f64| {
+        (narrow * factor - wide) / (factor - 1.0)
+    };
+    let once_coarse = cancel(&coarse, &mid, 4.0);
+    let once_fine = cancel(&mid, &fine, 4.0);
+    let velocity = cancel(&once_coarse, &once_fine, 16.0);
+    manifold.to_tangent(point, &velocity)
+}
+
+/// Exponential image of `t * unit` on the hyperboloid.
+///
+/// [`Manifold::retract`] then rescales that image onto the sheet. At a
+/// large radius the Minkowski norm of an image that is already on the
+/// sheet is off by a few ulps, and the rescaling moves the sample by
+/// more than the probe. The secant uses this image so the gradient and
+/// the velocity belong to the same parameter.
+fn hyperbolic_exponential(x: &Array1<f64>, unit: &Array1<f64>, t: f64) -> Option<Array1<f64>> {
+    if x.len() != unit.len() || x.len() < 2 || !t.is_finite() {
+        return None;
+    }
+    let n_u = ManifoldKind::Hyperbolic.norm(x, unit);
+    if !(n_u > 0.0 && n_u.is_finite()) {
+        return None;
+    }
+    let s = t * n_u;
+    Some(x * s.cosh() + unit * (s.sinh() / n_u))
 }
 
 /// One-dimensional Newton step along `dir`.
 ///
 /// One gradient at `probe` along the unit search direction gives the
-/// directional curvature. Both gradients are Riemannian: `grad` is the
-/// session tangent gradient, and the probe gradient is
-/// [`Manifold::egrad2rgrad`] at the probe point. The step length is
-/// `slope / curvature` when that curvature is positive and finite, and
-/// `fallback` otherwise. A fallback that is not positive and finite
-/// uses the norm of `dir`. Sheppard, Terrell, and Henkelman, J. Chem.
-/// Phys. 128, 134106 (2008), <https://doi.org/10.1063/1.2841941>.
+/// directional curvature. On a flat kind the unit direction is
+/// Euclidean and both slopes are ambient products, including a box
+/// clip of the probe. On a curved kind the direction and the probe are
+/// projected onto the tangent space, the unit direction has length 1 in
+/// [`Manifold::inner`], and both slopes are that product. The slope at
+/// the current point pairs the Riemannian gradient with the unit
+/// direction. The probe slope pairs the probe's Riemannian gradient
+/// with the retraction velocity. Sphere and Stiefel use the induced
+/// Euclidean metric. SPD uses `tr(X^{-1} U X^{-1} V)`, the hyperboloid
+/// the Minkowski product, the Poincare ball `lambda^2 u.v`, and the
+/// doubly stochastic and symmetric multinomials `sum u_i v_i / x_i`.
+/// The step length is `slope / curvature` when that curvature is
+/// positive and finite, and `fallback` otherwise. A fallback that is
+/// not positive and finite uses the norm of the direction.
+/// Sheppard, Terrell, and Henkelman, J. Chem. Phys. 128, 134106 (2008),
+/// <https://doi.org/10.1063/1.2841941>.
 /// [`crate::minimize_eon_cg`] takes this probe inside
-/// `ConjugateGradients::single_step`. A flat kind clips the probe to
-/// the box and divides by the length that remains. A curved kind
-/// retracts the probe onto the manifold. Caps on the returned
-/// displacement are applied by the caller.
+/// `ConjugateGradients::single_step`. Caps on the returned displacement
+/// are applied by the caller, including when the curvature is positive.
 fn cg_secant_step<O>(
+    obj: &O,
+    x: &Array1<f64>,
+    grad: &Array1<f64>,
+    dir: &Array1<f64>,
+    probe: f64,
+    fallback: f64,
+    manifold: &ManifoldKind,
+) -> Array1<f64>
+where
+    O: DifferentiableObjective<f64> + ?Sized,
+{
+    if manifold.is_flat() {
+        cg_secant_step_flat(obj, x, grad, dir, probe, fallback, manifold)
+    } else {
+        cg_secant_step_curved(obj, x, grad, dir, probe, fallback, manifold)
+    }
+}
+
+/// Euclidean secant. Ambient products with the Euclidean unit direction,
+/// so a flat probe stays bit for bit with the previous formula, box clip
+/// included.
+fn cg_secant_step_flat<O>(
     obj: &O,
     x: &Array1<f64>,
     grad: &Array1<f64>,
@@ -294,21 +417,11 @@ where
         norm
     };
     let probe_step = &unit * probe;
-    let point = if manifold.is_flat() {
-        clip_owned(obj.bounds(), x + &probe_step)
-    } else {
-        match retract_within_cap(obj, x, &probe_step, None, None, manifold) {
-            Some((point, _)) => point,
-            None => return length * &unit,
-        }
-    };
+    let point = clip_owned(obj.bounds(), x + &probe_step);
     let along = crate::vecops::dot((&point - x).view(), unit.view());
     if along > 0.0 && along.is_finite() && slope.is_finite() && slope > 0.0 {
         let (_, ambient) = obj.value_and_gradient(point.view());
         if ambient.iter().all(|g| g.is_finite()) {
-            // A constant ambient gradient has no secant. The intrinsic
-            // curvature lives in the tangent gradient, which is what the
-            // session already stored in `grad`.
             let probed = manifold.egrad2rgrad(&point, &ambient);
             if probed.iter().all(|g| g.is_finite()) {
                 let curvature = (slope + crate::vecops::dot(probed.view(), unit.view())) / along;
@@ -320,6 +433,76 @@ where
         }
     }
     length * unit
+}
+
+/// Metric secant. `grad` is already the Riemannian gradient.
+fn cg_secant_step_curved<O>(
+    obj: &O,
+    x: &Array1<f64>,
+    grad: &Array1<f64>,
+    dir: &Array1<f64>,
+    probe: f64,
+    fallback: f64,
+    manifold: &ManifoldKind,
+) -> Array1<f64>
+where
+    O: DifferentiableObjective<f64> + ?Sized,
+{
+    let tangent = manifold.to_tangent(x, dir);
+    let norm = manifold.norm(x, &tangent);
+    if !(norm > 0.0 && norm.is_finite()) {
+        return tangent;
+    }
+    let unit = &tangent / norm;
+    let mut length = if fallback.is_finite() && fallback > 0.0 {
+        fallback
+    } else {
+        norm
+    };
+    let probe_step = manifold.to_tangent(x, &(&unit * probe));
+    let Some((retracted, _)) = retract_within_cap(obj, x, &probe_step, None, None, manifold) else {
+        return length * &unit;
+    };
+    // The hyperboloid retraction rescales the exponential onto the sheet.
+    // That rescaling moves a far point by more than the probe, so the
+    // gradient is read on the exponential image. The image is used only
+    // when it stays inside the box the retraction already accepted.
+    let point = if let ManifoldKind::Hyperbolic = manifold {
+        hyperbolic_exponential(x, &unit, probe)
+            .filter(|image| {
+                let bounds = obj.bounds();
+                image
+                    .iter()
+                    .zip(&bounds.low)
+                    .zip(&bounds.high)
+                    .all(|((&t, &lo), &hi)| t.max(lo).min(hi) == t)
+            })
+            .unwrap_or(retracted)
+    } else {
+        retracted
+    };
+    let slope = -manifold.inner(x, grad, &unit);
+    if slope.is_finite() && slope > 0.0 {
+        let (_, ambient) = obj.value_and_gradient(point.view());
+        if ambient.iter().all(|g| g.is_finite()) {
+            let probed = manifold.egrad2rgrad(&point, &ambient);
+            if probed.iter().all(|g| g.is_finite()) {
+                let velocity = retraction_velocity(manifold, x, &unit, &point, probe);
+                let speed = manifold.inner(&point, &probed, &velocity);
+                let curvature = (slope + speed) / probe;
+                let newton = slope / curvature;
+                if speed.is_finite()
+                    && curvature > 0.0
+                    && curvature.is_finite()
+                    && newton.is_finite()
+                    && newton > 0.0
+                {
+                    length = newton;
+                }
+            }
+        }
+    }
+    length * &unit
 }
 
 /// Multiplier of `dir` that best matches the accepted displacement.
@@ -390,21 +573,33 @@ where
         *z_epoch = metric_epoch;
         *initialized = true;
     }
+    project_search_direction(manifold, x, dir);
     // An uphill conjugate direction is not the displacement. The step
     // is steepest descent at this point, and the coefficient that
     // follows is zero. g_old and z_old have to match that point: a
-    // caller may have moved x since they were stored.
+    // caller may have moved x since they were stored. On a curved kind
+    // the test and the replacement use the Riemannian gradient.
     let mut restarted = false;
-    if !strictly_downhill(grad, dir) {
+    if !metric_downhill(manifold, x, grad, dir) {
         *fallbacks += 1;
         *dir = z_now.mapv(|z| -z);
+        project_search_direction(manifold, x, dir);
         g_old.assign(grad);
         z_old.assign(&z_now);
         d_old.assign(dir);
         restarted = true;
     }
     let dir_used = dir.clone();
-    let gd_used = crate::vecops::dot(grad.view(), dir.view());
+    let gd_used = if manifold.is_flat() {
+        crate::vecops::dot(grad.view(), dir.view())
+    } else {
+        manifold.inner(x, grad, dir)
+    };
+    // The coefficient of the unit direction. On a flat kind that unit
+    // has Euclidean length 1, so a per-atom cap here is the Euclidean
+    // length of the whole step, not the longest-atom clip applied later
+    // to the trial. A curved kind multiplies the same coefficient by
+    // the metric unit, and the trial clip still runs.
     let fallback = atom_maxmove
         .filter(|cap| cap.is_finite() && *cap > 0.0)
         .or(euclid_cap)
@@ -435,11 +630,20 @@ where
     }
     *x = npos;
     *value = nval;
+    // The caller converts the stored oracle gradient once, after this
+    // function returns. The coefficient needs the Riemannian gradient
+    // now: the oracle gradient is the ambient derivative. A flat kind
+    // keeps that ambient vector, which is its Riemannian gradient.
+    let grad_for_dir = if moved && !manifold.is_flat() {
+        manifold.egrad2rgrad(x, &ngrad)
+    } else {
+        ngrad.clone()
+    };
     *grad = ngrad;
     if moved {
-        let z_new = metric_vector(precon, grad)?;
+        let z_new = metric_vector(precon, &grad_for_dir)?;
         let ctx = ConjugacyContext {
-            current_gradient: grad.view(),
+            current_gradient: grad_for_dir.view(),
             previous_gradient: g_old.view(),
             previous_direction: d_old.view(),
         };
@@ -449,27 +653,35 @@ where
             conjugacy.beta_metric(&ctx, z_new.view(), z_old.view())
         };
         if !restarted
-            && restart.should_restart_metric(grad.view(), z_new.view(), g_old.view(), z_old.view())
+            && restart.should_restart_metric(
+                grad_for_dir.view(),
+                z_new.view(),
+                g_old.view(),
+                z_old.view(),
+            )
         {
             beta = 0.0;
         }
         *dir = Array1::from_iter(z_new.iter().zip(d_old.iter()).map(|(z, d)| -z + beta * d));
-        if !strictly_downhill(grad, dir) {
+        project_search_direction(manifold, x, dir);
+        if !metric_downhill(manifold, x, &grad_for_dir, dir) {
             *fallbacks += 1;
             *dir = z_new.mapv(|z| -z);
+            project_search_direction(manifold, x, dir);
         }
         // g_old, z_old, and d_old describe the step that will leave this
         // point. After a restart that step is -P^{-1} g, not the conjugate
-        // direction the probe refused.
-        g_old.assign(grad);
+        // direction the probe refused. On a curved kind g is Riemannian.
+        g_old.assign(&grad_for_dir);
         z_old.assign(&z_new);
         d_old.assign(dir);
         *z_epoch = metric_epoch;
     } else {
         // The same conjugate direction would be probed and refused again.
-        let z_new = metric_vector(precon, grad)?;
+        let z_new = metric_vector(precon, &grad_for_dir)?;
         *dir = z_new.mapv(|z| -z);
-        g_old.assign(grad);
+        project_search_direction(manifold, x, dir);
+        g_old.assign(&grad_for_dir);
         z_old.assign(&z_new);
         d_old.assign(dir);
         *z_epoch = metric_epoch;
@@ -1237,12 +1449,32 @@ impl Solver {
     /// one-dimensional Newton step from the two directional derivatives
     /// (Sheppard, Terrell, and Henkelman, J. Chem. Phys. 128, 134106
     /// (2008), <https://doi.org/10.1063/1.2841941>; the same probe as
-    /// [`crate::minimize_eon_cg`]). On a curved session both gradients
-    /// are the Riemannian gradients. Curvature that is not positive and
-    /// finite takes a positive finite per-atom cap, then the Euclidean
-    /// `maxmove` cap, then `istep` times the direction length. When that
-    /// length is not positive and finite, the step uses the norm of the
-    /// direction. The stored direction drops `istep` and is
+    /// [`crate::minimize_eon_cg`]). The unit direction has length 1 in
+    /// the manifold metric. On a curved session the direction and the
+    /// probe are projected onto the tangent space, both gradients are
+    /// Riemannian, and each slope is the metric inner product of that
+    /// gradient with the retraction velocity. Sphere and Stiefel use the
+    /// induced Euclidean metric. After an accepted step the next
+    /// direction is `-z + β d` with `z` the preconditioned Riemannian
+    /// gradient, and the downhill test uses the same metric.
+    ///
+    /// A positive curvature does not skip the session caps. The trial is
+    /// still clipped by the per-atom cap, or else by the Euclidean cap.
+    /// For `f = x^2 / 2` at `x = 1` with probe `1e-6`, the Newton length
+    /// is 1. The default per-atom cap of 0.2 leaves the point at 0.8.
+    /// Clearing both caps leaves it at 0.
+    ///
+    /// Curvature that is not positive and finite takes a positive finite
+    /// per-atom cap as the coefficient of that unit direction, then the
+    /// Euclidean `maxmove` cap, then `istep` times the Euclidean length
+    /// of the direction. When that length is not positive and finite,
+    /// the step uses the norm of the direction. On a flat kind the unit
+    /// direction has Euclidean length 1, so the coefficient is the
+    /// Euclidean length of the whole step. That is not the largest-atom
+    /// scaling of the trial clip: a step spread across several atoms
+    /// moves each atom by less than the cap, while the clip limits the
+    /// longest atom (coordinates in threes, leftover coordinates as one
+    /// radius). The stored direction drops `istep` and is
     /// `-P^{-1} g + β d`, so Hager and Zhang, Hestenes and Stiefel, and
     /// Dai and Yuan keep the angle of an unscaled direction. A direction
     /// that is not strictly downhill, or a trial the acceptance policy
@@ -1253,9 +1485,10 @@ impl Solver {
     /// A length of zero clears the probe and returns `true`. A negative,
     /// NaN, or infinite length is rejected, leaves any installed probe
     /// in place, and returns `false`. The default is cleared, and that
-    /// path is the line search.
-    /// GROMACS CG, Riemannian CG, a constrained session, and every method
-    /// other than nonlinear CG ignore it.
+    /// path is the line search. GROMACS CG, Riemannian CG, and a
+    /// constrained session ignore the length. This setter stores it and
+    /// other methods do not read it. The C++ `SolverConfig` option and
+    /// both Python bindings reject a method that is not nonlinear CG.
     #[must_use]
     pub fn set_cg_probe(&mut self, length: f64) -> bool {
         if length == 0.0 {

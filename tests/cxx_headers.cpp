@@ -1016,10 +1016,38 @@ static int cg_probe_option() {
         return 1;
     } catch (std::invalid_argument const&) {
     }
-    rgmin::SolverConfig cfg =
-        rgmin::SolverConfig::build("polak_ribiere", {}, {{"cg_probe", 0.01}}, {}, {});
-    rgmin::Solver solver(cfg.method(), cfg.control(), 2);
+    rgmin::SolverConfig cfg = rgmin::SolverConfig::build(
+        "polak_ribiere", {},
+        {{"cg_probe", 0.01}, {"istep", 0.2}, {"maxmove", -1.0}, {"atom_maxmove", 0.2}},
+        {{"maxiter", 4}}, {});
+    rgmin::Solver solver(cfg.method(), cfg.control(), 3);
     cfg.apply(solver);
+    // apply stored the probe: the negative-curvature well takes the cap
+    // and spends a different number of evaluations than the line search.
+    double applied_x = 0.0;
+    int applied_calls = 0;
+    {
+        probe_well_calls = 0;
+        std::vector<double> x{0.1, 0.0, 0.0};
+        DLManagedTensorVersioned* t = rgmin::borrow_cpu_f64(x.data(), 3);
+        if (t == nullptr) {
+            return 1;
+        }
+        (void)solver.step(probe_well_eval, probe_well_grad, nullptr, t);
+        rgmin_tensor_free(t);
+        applied_x = x[0];
+        applied_calls = probe_well_calls;
+    }
+    double plain_x = 0.0;
+    int plain_calls = 0;
+    if (well_step(false, false, &plain_x, &plain_calls) != 0) {
+        return 1;
+    }
+    if (std::fabs(applied_x - 0.3) > 1e-12 || applied_calls == plain_calls) {
+        std::fprintf(stderr, "apply did not store the probe: x=%g calls=%d plain=%d\n", applied_x,
+                     applied_calls, plain_calls);
+        return 1;
+    }
     if (solver.set_cg_probe(0.01) != RGMIN_SUCCESS) {
         std::fprintf(stderr, "set_cg_probe failed\n");
         return 1;
