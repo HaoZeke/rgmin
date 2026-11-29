@@ -2,9 +2,11 @@
 # ABI minor 67 adds rgmin_solver_set_gromacs_lbfgs.
 # ABI minor 69 adds rgmin_solver_set_fixed_h0 and rgmin_solver_set_ase_linesearch.
 # ABI minor 72 adds rgmin_solver_set_highs_time_limit and rgmin_solver_highs_timeouts.
+# ABI minor 73 adds rgmin_bfgs_hessian_update.
 rgmin_abi_compatible
 rgmin_abi_stamp
 rgmin_backward_error_floor
+rgmin_bfgs_hessian_update
 rgmin_constraints_constrain
 rgmin_constraints_create
 rgmin_constraints_create_at

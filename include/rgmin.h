@@ -71,7 +71,10 @@ typedef enum rgmin_status_t {
     RGMIN_UNMET_STOP = 6,
     /** Strict convergence failed. \c x and \c out still hold the report.
      *  ABI minor 55. */
-    RGMIN_NOT_CONVERGED = 7
+    RGMIN_NOT_CONVERGED = 7,
+    /** Dense BFGS Hessian update left every stored bit unchanged.
+     *  ABI minor 73. */
+    RGMIN_HESSIAN_UPDATE_SKIPPED = 8
 } rgmin_status_t;
 
 /** Compatibility identity for this C ABI. */
@@ -82,7 +85,7 @@ typedef struct rgmin_abi_stamp_t {
 } rgmin_abi_stamp_t;
 
 #define RGMIN_ABI_VERSION_MAJOR 1
-#define RGMIN_ABI_VERSION_MINOR 72
+#define RGMIN_ABI_VERSION_MINOR 73
 /* 37 linesearch, 38 lbfgs_direction, 39 rgmin_lowest_eigenpairs.
  * 40 is the 0.6.0 union with the 0.5.2 C surface.
  * 41 rgmin_manifold_handle_t, 42 rgmin_lowest_eigenpairs_ex,
@@ -125,6 +128,9 @@ typedef struct rgmin_abi_stamp_t {
  * 69 rgmin_solver_set_fixed_h0 and rgmin_solver_set_ase_linesearch.
  *    rgmin_control_t is unchanged.
  * 72 rgmin_solver_set_highs_time_limit and rgmin_solver_highs_timeouts.
+ *    No struct changes, so the layout revision stays 7.
+ * 73 rgmin_bfgs_hessian_update, the dense BFGS Hessian update, and
+ *    RGMIN_HESSIAN_UPDATE_SKIPPED (8, after RGMIN_NOT_CONVERGED).
  *    No struct changes, so the layout revision stays 7. */
 #define RGMIN_ABI_LAYOUT_REVISION 7
 /* Layout revision 7. rgmin_control_t is maxiter, gtol, istep, memory,
@@ -1934,6 +1940,26 @@ rgmin_status_t rgmin_lowest_eigenpairs_projected(
     const DLManagedTensorVersioned *seed, DLManagedTensorVersioned *modes_out,
     DLManagedTensorVersioned *values_out, const rgmin_eigen_params_t *params,
     const rgmin_eigen_options_t *options, rgmin_eigenpair_ex_t *pairs_out, size_t k);
+
+/** Dense BFGS update of a symmetric Hessian (Nocedal and Wright 6.19).
+ *  \a hessian is row-major \a n by \a n and is updated in place.
+ *  \a step and \a gradient_change each have length \a n. A symmetric
+ *  finite input gives a bit-symmetric output.
+ *  Returns \c RGMIN_SUCCESS when a stored bit changes. Returns
+ *  \c RGMIN_HESSIAN_UPDATE_SKIPPED, and leaves the buffer unchanged,
+ *  when the product of \a gradient_change and \a step, or the absolute
+ *  value of \a step transpose times \a hessian times \a step, is at
+ *  most 1e-12, and when the formula writes the same bits. A negative
+ *  product is that skip. A negative \a step transpose times \a hessian
+ *  times \a step whose absolute value is above 1e-12 is applied. The
+ *  curvature product is the same one \c bfgs_hessian_update uses.
+ *  Returns \c RGMIN_INVALID_PARAMETER when \a n is not positive or a
+ *  pointer is NULL. \c rgmin_last_error names that refusal. An \a n
+ *  whose matrix does not fit returns \c RGMIN_INTERNAL_ERROR, and
+ *  \c rgmin_last_error names that failure.
+ *  ABI minor 73. */
+rgmin_status_t rgmin_bfgs_hessian_update(int64_t n, double *hessian, const double *step,
+                                         const double *gradient_change);
 /** @} */
 
 #ifdef __cplusplus

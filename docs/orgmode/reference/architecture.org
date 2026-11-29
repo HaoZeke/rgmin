@@ -86,7 +86,7 @@ python3 docs/figures/architecture/draw_hourglass.py
 - =rgmin_solver_create= / =rgmin_solver_step= / =rgmin_solver_free= ::
   The session half of the waist.
   Callbacks are arguments of each step, not stored on the handle.
-  =include/rgmin.h= sets =abi_major= 1, =abi_minor= 72 and
+  =include/rgmin.h= sets =abi_major= 1, =abi_minor= 73 and
   =layout_revision= 7.
   Minor 49 adds =StopReason= on the report, the opt-in unmet-stop
   error, and the backward-error polish. A zero iteration budget
@@ -120,6 +120,18 @@ python3 docs/figures/architecture/draw_hourglass.py
   =rgmin_solver_set_ase_linesearch=.
   Minor 72 adds =rgmin_solver_set_highs_time_limit= and =rgmin_solver_highs_timeouts=.
   No struct changes, so the layout revision stays 7.
+  Minor 73 adds =rgmin_bfgs_hessian_update=, the dense BFGS Hessian
+  update of Nocedal and Wright equation 6.19, and
+  =RGMIN_HESSIAN_UPDATE_SKIPPED= (8, the =rgmin_status_t= value after
+  =RGMIN_NOT_CONVERGED=). The matrix is row-major and updated in
+  place. A symmetric finite input gives a bit-symmetric output. The call
+  returns that status, and leaves the
+  buffer unchanged, when no stored bit changes: the product of the
+  step and the gradient change, or the absolute value of the step
+  transpose times the Hessian times the step, is at most 1e-12, or
+  the formula writes the same bits. A stored bit that changes returns
+  =RGMIN_SUCCESS=. The curvature product is =vecops::dot=. No struct
+  changes, so the layout revision stays 7.
   =rgmin_abi_compatible= checks the major version and the layout revision only.
 - =DistanceConstraints= :: Holonomic atom-pair distances for a session.
   SHAKE, LINCS and SETTLE return each trial to the set.

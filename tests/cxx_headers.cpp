@@ -872,7 +872,51 @@ int strict_convergence() {
     return 0;
 }
 
+int hessian_skip_status() {
+    int const skip = RGMIN_HESSIAN_UPDATE_SKIPPED;
+    int const others[] = {
+        RGMIN_SUCCESS,           RGMIN_INVALID_PARAMETER, RGMIN_INTERNAL_ERROR,
+        RGMIN_UNSUPPORTED_DEVICE, RGMIN_UNAVAILABLE,      RGMIN_CONSTRAINT_ERROR,
+        RGMIN_UNMET_STOP,        RGMIN_NOT_CONVERGED,
+    };
+    std::fprintf(stderr, "cxx RGMIN_HESSIAN_UPDATE_SKIPPED=%d\n", skip);
+    std::fprintf(stderr, "cxx Status::HessianUpdateSkipped=%d\n",
+                 static_cast<int>(rgmin::Status::HessianUpdateSkipped));
+    std::fprintf(stderr, "cxx XTS_HESSIAN_UPDATE_SKIPPED=%d\n", XTS_HESSIAN_UPDATE_SKIPPED);
+    if (skip != static_cast<int>(rgmin::Status::HessianUpdateSkipped) ||
+        skip != XTS_HESSIAN_UPDATE_SKIPPED ||
+        skip != static_cast<int>(xts::optimize::Status::HessianUpdateSkipped)) {
+        std::fprintf(stderr, "cxx skip names disagree\n");
+        return 40;
+    }
+    for (int other : others) {
+        if (skip == other) {
+            std::fprintf(stderr, "cxx skip collides with %d\n", other);
+            return 40;
+        }
+    }
+    double h[4] = {1.0, 0.0, 0.0, 1.0};
+    double const s[2] = {1.0, 0.0};
+    double const y[2] = {-1.0, 0.2};
+    rgmin_status_t const rc = rgmin_bfgs_hessian_update(2, h, s, y);
+    std::fprintf(stderr, "cxx skip call rc=%d\n", static_cast<int>(rc));
+    if (rc != RGMIN_HESSIAN_UPDATE_SKIPPED || static_cast<int>(rc) != skip) {
+        std::fprintf(stderr, "cxx skip call status %d want %d\n", static_cast<int>(rc), skip);
+        return 40;
+    }
+    double const kept[4] = {1.0, 0.0, 0.0, 1.0};
+    for (int i = 0; i < 4; ++i) {
+        if (h[i] != kept[i]) {
+            std::fprintf(stderr, "cxx skip call changed the buffer\n");
+            return 40;
+        }
+    }
+    return 0;
+}
+
 int main() {
+    int skip = hessian_skip_status();
+    if (skip != 0) return skip;
     int unmet = eindir_unmet();
     if (unmet != 0) return unmet;
     int still = no_move_stop();

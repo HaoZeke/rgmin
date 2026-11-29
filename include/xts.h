@@ -16,6 +16,7 @@
 #define XTS_CONSTRAINT_ERROR RGMIN_CONSTRAINT_ERROR
 #define XTS_UNMET_STOP RGMIN_UNMET_STOP
 #define XTS_NOT_CONVERGED RGMIN_NOT_CONVERGED
+#define XTS_HESSIAN_UPDATE_SKIPPED RGMIN_HESSIAN_UPDATE_SKIPPED
 #define XTS_STOP_LINE_SEARCH RGMIN_STOP_LINE_SEARCH
 #define XTS_STOP_LINE_SEARCH_ROUNDING RGMIN_STOP_LINE_SEARCH_ROUNDING
 #define XTS_STOP_POLISH_UNMET RGMIN_STOP_POLISH_UNMET
@@ -147,6 +148,7 @@ typedef rgmin_constraints_t xts_constraints_t;
 #define xts_solver_set_backward_polish rgmin_solver_set_backward_polish
 #define xts_solver_set_require_convergence rgmin_solver_set_require_convergence
 #define xts_backward_error_floor rgmin_backward_error_floor
+#define xts_bfgs_hessian_update rgmin_bfgs_hessian_update
 #define xts_minimize_opts rgmin_minimize_opts
 #define xts_minimize_hess_opts rgmin_minimize_hess_opts
 #define xts_minimize_hvp_opts rgmin_minimize_hvp_opts

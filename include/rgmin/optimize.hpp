@@ -68,6 +68,42 @@ enum class Method {
     GromacsLbfgs = RGMIN_GROMACS_LBFGS,
 };
 
+/** \c rgmin_status_t with a scoped name for each value. */
+enum class Status : int {
+    Success = RGMIN_SUCCESS,
+    InvalidParameter = RGMIN_INVALID_PARAMETER,
+    InternalError = RGMIN_INTERNAL_ERROR,
+    UnsupportedDevice = RGMIN_UNSUPPORTED_DEVICE,
+    Unavailable = RGMIN_UNAVAILABLE,
+    ConstraintError = RGMIN_CONSTRAINT_ERROR,
+    UnmetStop = RGMIN_UNMET_STOP,
+    NotConverged = RGMIN_NOT_CONVERGED,
+    HessianUpdateSkipped = RGMIN_HESSIAN_UPDATE_SKIPPED,
+};
+
+constexpr bool hessian_skip_differs_from_every_status() {
+    int const skip = static_cast<int>(Status::HessianUpdateSkipped);
+    int const others[] = {
+        static_cast<int>(Status::Success),
+        static_cast<int>(Status::InvalidParameter),
+        static_cast<int>(Status::InternalError),
+        static_cast<int>(Status::UnsupportedDevice),
+        static_cast<int>(Status::Unavailable),
+        static_cast<int>(Status::ConstraintError),
+        static_cast<int>(Status::UnmetStop),
+        static_cast<int>(Status::NotConverged),
+    };
+    for (int other : others) {
+        if (skip == other) {
+            return false;
+        }
+    }
+    return skip == RGMIN_HESSIAN_UPDATE_SKIPPED;
+}
+
+static_assert(hessian_skip_differs_from_every_status(),
+              "RGMIN_HESSIAN_UPDATE_SKIPPED shares a value with another status");
+
 /** Parse a method token. \c newton-cg and \c newton_cg are the same method. */
 inline Method method_from_name(std::string const& name) {
     rgmin_method_t tag{};

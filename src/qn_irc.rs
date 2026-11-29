@@ -90,7 +90,7 @@ impl BfgsModel {
         if ys <= CURVATURE {
             return;
         }
-        bfgs_hessian_update(&mut self.b, s, y);
+        let _ = bfgs_hessian_update(&mut self.b, s, y);
         self.pairs += 1;
     }
 
@@ -107,18 +107,39 @@ impl BfgsModel {
     }
 }
 
-/// BFGS Hessian update, Nocedal--Wright 6.19:
-/// \(B_+ = B - (Bs)(Bs)^\top/(s^\top Bs) + yy^\top/(y^\top s)\).
-pub fn bfgs_hessian_update(b: &mut Array2<f64>, s: &Array1<f64>, y: &Array1<f64>) {
+/// Whether the dense BFGS Hessian update refuses the pair.
+///
+/// `y . s` or the absolute value of `s^T B s` at most `1e-12` leaves
+/// the matrix unchanged. A negative `y . s` is that skip. A negative
+/// `s^T B s` whose absolute value is above the floor is accepted.
+pub(crate) fn bfgs_hessian_refused(b: &Array2<f64>, s: &Array1<f64>, y: &Array1<f64>) -> bool {
     let ys = dot(y.view(), s.view());
     if ys <= CURVATURE {
-        return;
+        return true;
     }
     let bs = b.dot(s);
     let sbs = dot(s.view(), bs.view());
-    if sbs.abs() <= CURVATURE {
-        return;
+    sbs.abs() <= CURVATURE
+}
+
+/// BFGS Hessian update, Nocedal--Wright 6.19:
+/// \(B_+ = B - (Bs)(Bs)^\top/(s^\top Bs) + yy^\top/(y^\top s)\).
+///
+/// Leaves `b` unchanged when `y . s`, or the absolute value of
+/// `s^T B s`, is at most 1e-12. A negative `y . s` is that skip. A
+/// negative `s^T B s` whose absolute value is above 1e-12 is applied.
+///
+/// Returns whether any stored bit changed. The curvature product is
+/// [`crate::vecops::dot`]. A formula that writes the same bits reports
+/// that nothing changed.
+pub fn bfgs_hessian_update(b: &mut Array2<f64>, s: &Array1<f64>, y: &Array1<f64>) -> bool {
+    if bfgs_hessian_refused(b, s, y) {
+        return false;
     }
+    let saved: Vec<u64> = b.iter().map(|value| value.to_bits()).collect();
+    let ys = dot(y.view(), s.view());
+    let bs = b.dot(s);
+    let sbs = dot(s.view(), bs.view());
     let n = s.len();
     for i in 0..n {
         for j in 0..n {
@@ -126,6 +147,9 @@ pub fn bfgs_hessian_update(b: &mut Array2<f64>, s: &Array1<f64>, y: &Array1<f64>
             b[(i, j)] += y[i] * y[j] / ys;
         }
     }
+    b.iter()
+        .zip(saved.iter())
+        .any(|(value, bits)| value.to_bits() != *bits)
 }
 
 /// Sella `QuasiNewton.get_s`. `order` negative-curvature modes keep

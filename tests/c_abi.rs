@@ -8,11 +8,13 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use dlpk::sys::{DLDeviceType, DLManagedTensorVersioned};
 use eindir_core::ffi::eindir_core_abi_stamp;
 use eindir_core::ffi::{eindir_objective_t, eindir_status_t};
+use ndarray::{Array1, Array2};
+use rgmin::bfgs_hessian_update;
 use rgmin::ffi::{
     rgmin_abi_compatible, rgmin_abi_stamp, rgmin_accept_t, rgmin_backward_error_floor,
-    rgmin_conjugacy_t, rgmin_control_default, rgmin_control_t, rgmin_eigen_kind_t,
-    rgmin_eigen_options_t, rgmin_eigen_params_t, rgmin_eigenpair_ex_t, rgmin_eigenpair_t,
-    rgmin_exp_t, rgmin_gromacs_steep_max_constraint_shrinks, rgmin_last_error,
+    rgmin_bfgs_hessian_update, rgmin_conjugacy_t, rgmin_control_default, rgmin_control_t,
+    rgmin_eigen_kind_t, rgmin_eigen_options_t, rgmin_eigen_params_t, rgmin_eigenpair_ex_t,
+    rgmin_eigenpair_t, rgmin_exp_t, rgmin_gromacs_steep_max_constraint_shrinks, rgmin_last_error,
     rgmin_lowest_eigenpair, rgmin_lowest_eigenpairs, rgmin_lowest_eigenpairs_ex,
     rgmin_lowest_mode_t, rgmin_method_from_name, rgmin_method_t, rgmin_minimize,
     rgmin_minimize_eindir, rgmin_minimize_eindir_opts, rgmin_minimize_opts, rgmin_minimize_rcg,
@@ -1263,6 +1265,7 @@ fn lowest_eigenpair_elpa_is_unavailable() {
     assert_eq!(status, rgmin_status_t::RGMIN_UNAVAILABLE);
 }
 
+/// ABI minor 73 adds `rgmin_bfgs_hessian_update`.
 /// ABI minor 72 adds `rgmin_solver_set_highs_time_limit` and
 /// `rgmin_solver_highs_timeouts`.
 /// ABI minor 68 and layout revision 7 add `noise_eps_f` to
@@ -1302,7 +1305,7 @@ fn lowest_eigenpair_elpa_is_unavailable() {
 fn abi_stamp_identifies_this_optimizer_layout() {
     let stamp = rgmin_abi_stamp();
     assert_eq!(stamp.abi_major, 1);
-    assert_eq!(stamp.abi_minor, 72);
+    assert_eq!(stamp.abi_minor, 73);
     assert_eq!(stamp.layout_revision, 7);
     assert_eq!(rgmin_stop_t::RGMIN_STOP_LINE_SEARCH_ROUNDING as i32, 9);
     assert_eq!(unsafe { rgmin_abi_compatible(&stamp) }, 1);
@@ -5906,4 +5909,302 @@ fn ase_linesearch_on_default_lbfgs_steps() {
     };
     assert_eq!(st, rgmin_status_t::RGMIN_SUCCESS);
     assert!(x[0] < 1.0, "default L-BFGS ASE step left x at {}", x[0]);
+}
+
+fn c_bfgs(h: &mut [f64], s: &[f64], y: &[f64]) -> rgmin_status_t {
+    let n = i64::try_from(s.len()).unwrap();
+    assert_eq!(y.len(), s.len());
+    assert_eq!(h.len(), s.len() * s.len());
+    unsafe { rgmin_bfgs_hessian_update(n, h.as_mut_ptr(), s.as_ptr(), y.as_ptr()) }
+}
+
+fn rust_bfgs(h: &[f64], s: &[f64], y: &[f64]) -> Vec<f64> {
+    let n = s.len();
+    let mut matrix = Array2::from_shape_vec((n, n), h.to_vec()).unwrap();
+    bfgs_hessian_update(
+        &mut matrix,
+        &Array1::from_vec(s.to_vec()),
+        &Array1::from_vec(y.to_vec()),
+    );
+    matrix.as_slice().unwrap().to_vec()
+}
+
+fn bits_eq(left: &[f64], right: &[f64]) -> bool {
+    left.len() == right.len()
+        && left
+            .iter()
+            .zip(right)
+            .all(|(a, b)| a.to_bits() == b.to_bits())
+}
+
+fn secant(h: &[f64], s: &[f64], y: &[f64]) -> bool {
+    let n = s.len();
+    (0..n).all(|i| {
+        let mut acc = 0.0;
+        for j in 0..n {
+            acc += h[i * n + j] * s[j];
+        }
+        let scale = y[i].abs().max(acc.abs()).max(1e-30);
+        (acc - y[i]).abs() <= 1e-8 * scale
+    })
+}
+
+fn symmetric(h: &[f64]) -> bool {
+    let n = (h.len() as f64).sqrt() as usize;
+    (0..n).all(|i| (0..n).all(|j| h[i * n + j].to_bits() == h[j * n + i].to_bits()))
+}
+
+/// The C update matches `bfgs_hessian_update` bit for bit, keeps a
+/// symmetric matrix symmetric, and meets the secant equation `H s = y`.
+#[test]
+fn bfgs_hessian_update_matches_the_rust_update_and_the_secant() {
+    let cases = [
+        (vec![2.0, 0.5, 0.5, 3.0], vec![1.0, 0.25], vec![1.2, 0.4]),
+        (vec![-4.0, 0.0, 0.0, -1.0], vec![1.0, 0.0], vec![0.5, 0.0]),
+        (vec![3.0], vec![2.0], vec![4.0]),
+    ];
+    for (start, s, y) in cases {
+        let want = rust_bfgs(&start, &s, &y);
+        let mut got = start;
+        assert_eq!(c_bfgs(&mut got, &s, &y), rgmin_status_t::RGMIN_SUCCESS);
+        assert!(bits_eq(&got, &want), "c {got:?} rust {want:?}");
+        assert!(secant(&got, &s, &y));
+        assert!(symmetric(&got));
+    }
+}
+
+/// `y . s` at most 1e-12, a negative product, and `|s^T H s|` at most
+/// 1e-12 leave the buffer unchanged. One ulp above the floor is written.
+#[test]
+fn bfgs_hessian_update_skips_curvature_at_most_one_e_minus_12() {
+    let floor = 1e-12_f64;
+    let eye = vec![1.0, 0.0, 0.0, 1.0];
+    let axis = vec![1.0, 0.0];
+
+    let mut h = eye.clone();
+    assert_eq!(
+        c_bfgs(&mut h, &axis, &[floor, 0.0]),
+        rgmin_status_t::RGMIN_HESSIAN_UPDATE_SKIPPED
+    );
+    assert!(bits_eq(&h, &eye));
+    assert!(bits_eq(&rust_bfgs(&eye, &axis, &[floor, 0.0]), &eye));
+
+    let mut h = eye.clone();
+    assert_eq!(
+        c_bfgs(&mut h, &axis, &[-1.0, 0.2]),
+        rgmin_status_t::RGMIN_HESSIAN_UPDATE_SKIPPED
+    );
+    assert!(bits_eq(&h, &eye));
+
+    let zero = vec![0.0; 4];
+    let mut h = zero.clone();
+    assert_eq!(
+        c_bfgs(&mut h, &axis, &[1.0, 0.0]),
+        rgmin_status_t::RGMIN_HESSIAN_UPDATE_SKIPPED
+    );
+    assert!(bits_eq(&h, &zero));
+    assert!(bits_eq(&rust_bfgs(&zero, &axis, &[1.0, 0.0]), &zero));
+
+    let above = f64::from_bits(floor.to_bits() + 1);
+    let mut h = eye.clone();
+    let y = [above, 0.0];
+    let want = rust_bfgs(&eye, &axis, &y);
+    assert_eq!(c_bfgs(&mut h, &axis, &y), rgmin_status_t::RGMIN_SUCCESS);
+    assert!(bits_eq(&h, &want));
+    assert!(secant(&h, &axis, &y));
+}
+
+/// A NaN product is not at most 1e-12, so the header applies the
+/// formula. A stored bit changes, which that header reports as success,
+/// and every written entry is NaN.
+#[test]
+fn bfgs_hessian_update_matches_the_rust_update_on_a_nan_product() {
+    let start = vec![1.0, 0.0, 0.0, 1.0];
+    let s = vec![1.0, 0.0];
+    let y = vec![f64::NAN, 0.0];
+    let floor = 1e-12_f64;
+    let product = y[0] * s[0] + y[1] * s[1];
+    assert!(product.is_nan());
+    assert_eq!(product.partial_cmp(&floor), None);
+    let step_hess_step = start[0] * s[0] * s[0];
+    assert!(step_hess_step.abs() > floor);
+    let want = rust_bfgs(&start, &s, &y);
+    let mut got = start.clone();
+    assert_eq!(c_bfgs(&mut got, &s, &y), rgmin_status_t::RGMIN_SUCCESS);
+    assert!(bits_eq(&got, &want), "c {got:?} rust {want:?}");
+    assert!(!bits_eq(&got, &start));
+    assert!(got.iter().all(|value| value.is_nan()));
+}
+
+/// A null pointer, a negative `n`, or `n == 0` is an invalid parameter.
+/// The buffer stays as the caller passed it, and the last error names
+/// the refusal.
+#[test]
+fn bfgs_hessian_update_rejects_null_and_negative_n() {
+    let mut h = [1.0, 2.0, 3.0, 4.0];
+    let s = [1.0, 0.0];
+    let y = [1.0, 0.0];
+    let saved = h;
+    assert_eq!(
+        unsafe { rgmin_bfgs_hessian_update(-1, h.as_mut_ptr(), s.as_ptr(), y.as_ptr()) },
+        rgmin_status_t::RGMIN_INVALID_PARAMETER
+    );
+    assert_eq!(last_error_text(), "rgmin_bfgs_hessian_update: n < 1");
+    assert_eq!(
+        unsafe { rgmin_bfgs_hessian_update(0, h.as_mut_ptr(), s.as_ptr(), y.as_ptr()) },
+        rgmin_status_t::RGMIN_INVALID_PARAMETER
+    );
+    assert_eq!(last_error_text(), "rgmin_bfgs_hessian_update: n < 1");
+    assert_eq!(
+        unsafe { rgmin_bfgs_hessian_update(2, std::ptr::null_mut(), s.as_ptr(), y.as_ptr()) },
+        rgmin_status_t::RGMIN_INVALID_PARAMETER
+    );
+    assert_eq!(last_error_text(), "rgmin_bfgs_hessian_update: null");
+    assert_eq!(
+        unsafe { rgmin_bfgs_hessian_update(2, h.as_mut_ptr(), std::ptr::null(), y.as_ptr()) },
+        rgmin_status_t::RGMIN_INVALID_PARAMETER
+    );
+    assert_eq!(last_error_text(), "rgmin_bfgs_hessian_update: null");
+    assert_eq!(
+        unsafe { rgmin_bfgs_hessian_update(2, h.as_mut_ptr(), s.as_ptr(), std::ptr::null()) },
+        rgmin_status_t::RGMIN_INVALID_PARAMETER
+    );
+    assert_eq!(last_error_text(), "rgmin_bfgs_hessian_update: null");
+    assert_eq!(h, saved);
+}
+
+/// `n * n` that does not fit `usize` is an internal error. The call
+/// does not read the buffer, and the last error names the overflow
+/// instead of keeping a stale string.
+#[test]
+fn bfgs_hessian_update_rejects_an_n_whose_square_does_not_fit() {
+    let mut h = [1.0, 2.0, 3.0, 4.0];
+    let s = [1.0, 0.0];
+    let y = [1.0, 0.0];
+    let saved = h;
+    assert_eq!(
+        unsafe { rgmin_bfgs_hessian_update(-1, h.as_mut_ptr(), s.as_ptr(), y.as_ptr()) },
+        rgmin_status_t::RGMIN_INVALID_PARAMETER
+    );
+    assert_eq!(last_error_text(), "rgmin_bfgs_hessian_update: n < 1");
+    let n = 1i64 << (usize::BITS / 2);
+    assert_eq!(
+        unsafe { rgmin_bfgs_hessian_update(n, h.as_mut_ptr(), s.as_ptr(), y.as_ptr()) },
+        rgmin_status_t::RGMIN_INTERNAL_ERROR
+    );
+    assert_eq!(
+        last_error_text(),
+        "rgmin_bfgs_hessian_update: n*n overflows"
+    );
+    assert_eq!(h, saved);
+}
+
+/// `n = 2^30`. On a 64-bit `usize` the square fits and the byte length
+/// does not fit in `isize`, so the entry returns before it forms a
+/// slice. On a 32-bit `usize` the square itself does not fit.
+#[test]
+fn bfgs_hessian_update_rejects_an_n_whose_matrix_does_not_fit() {
+    let mut h = [1.0, 2.0, 3.0, 4.0];
+    let s = [1.0, 0.0];
+    let y = [1.0, 0.0];
+    let saved = h;
+    assert_eq!(
+        unsafe { rgmin_bfgs_hessian_update(-1, h.as_mut_ptr(), s.as_ptr(), y.as_ptr()) },
+        rgmin_status_t::RGMIN_INVALID_PARAMETER
+    );
+    assert_eq!(last_error_text(), "rgmin_bfgs_hessian_update: n < 1");
+    let n = 1i64 << 30;
+    let nu = usize::try_from(n).expect("2^30 fits");
+    let want = match nu.checked_mul(nu) {
+        Some(len) => {
+            let bytes = len.checked_mul(std::mem::size_of::<f64>());
+            assert!(bytes.is_none_or(|count| count > isize::MAX as usize));
+            "rgmin_bfgs_hessian_update: matrix does not fit"
+        }
+        None => "rgmin_bfgs_hessian_update: n*n overflows",
+    };
+    assert_eq!(
+        unsafe { rgmin_bfgs_hessian_update(n, h.as_mut_ptr(), s.as_ptr(), y.as_ptr()) },
+        rgmin_status_t::RGMIN_INTERNAL_ERROR
+    );
+    assert_eq!(last_error_text(), want);
+    assert_eq!(h, saved);
+}
+
+/// Length-16 identity. ndarray's dot sits above 1e-12 and `vecops::dot`
+/// does not, so the update must leave the matrix unchanged and return
+/// [`rgmin_status_t::RGMIN_HESSIAN_UPDATE_SKIPPED`]. A pair that writes the same bits
+/// is that same status.
+#[test]
+fn bfgs_hessian_update_skips_the_length_16_identity_straddle() {
+    let s = [
+        0.7842453976366643,
+        -0.2847391096666039,
+        0.723440188558639,
+        1.4209366160636785,
+        0.5281885269869475,
+        -0.7294638892993919,
+        1.891885224524442,
+        -0.31537278255153334,
+        1.5120080534884122,
+        1.5790300246761104,
+        1.1150307907479164,
+        2.8873003954508447,
+        -0.24413798066991932,
+        -0.6214396326378018,
+        1.5165199594978662,
+        -0.19416646100850699,
+    ];
+    let y = [
+        5.322364465536008e-13,
+        2.2373324730105696e-13,
+        4.5099029741633064e-13,
+        7.127146399903273e-15,
+        2.1747641818758426e-13,
+        4.5382528388339244e-13,
+        -7.150692318401632e-14,
+        -7.74437238583621e-14,
+        1.316100566155207e-15,
+        -9.479105696565224e-14,
+        2.7736913071480163e-13,
+        1.2954387775686673e-13,
+        -6.018893232236052e-14,
+        3.2302267868327684e-13,
+        2.1496578803195353e-13,
+        1.9892574932509747e-13,
+    ];
+    let floor = 1e-12;
+    let nd = Array1::from_vec(s.to_vec()).dot(&Array1::from_vec(y.to_vec()));
+    let vo = rgmin::vecops::dot(
+        Array1::from_vec(s.to_vec()).view(),
+        Array1::from_vec(y.to_vec()).view(),
+    );
+    eprintln!("ndarray {nd:.20e}");
+    eprintln!("vecops {vo:.20e}");
+    assert!(nd > floor, "ndarray {nd:.20e}");
+    assert!(vo <= floor, "vecops {vo:.20e}");
+    let mut h = vec![0.0; 256];
+    for i in 0..16 {
+        h[i * 16 + i] = 1.0;
+    }
+    let saved = h.clone();
+    let skip = rgmin_status_t::RGMIN_HESSIAN_UPDATE_SKIPPED;
+    let others = [
+        rgmin_status_t::RGMIN_SUCCESS,
+        rgmin_status_t::RGMIN_INVALID_PARAMETER,
+        rgmin_status_t::RGMIN_INTERNAL_ERROR,
+        rgmin_status_t::RGMIN_UNSUPPORTED_DEVICE,
+        rgmin_status_t::RGMIN_UNAVAILABLE,
+        rgmin_status_t::RGMIN_CONSTRAINT_ERROR,
+        rgmin_status_t::RGMIN_UNMET_STOP,
+        rgmin_status_t::RGMIN_NOT_CONVERGED,
+    ];
+    for other in others {
+        assert_ne!(skip, other, "skip {} collides", skip as i32);
+    }
+    eprintln!("RGMIN_HESSIAN_UPDATE_SKIPPED={}", skip as i32);
+    assert_eq!(c_bfgs(&mut h, &s, &y), skip);
+    assert!(bits_eq(&h, &saved));
+    assert_eq!(c_bfgs(&mut h, &s, &s), skip);
+    assert!(bits_eq(&h, &saved));
 }
