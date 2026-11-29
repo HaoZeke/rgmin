@@ -1145,6 +1145,21 @@ public:
     }
 };
 
+/// Barzilai-Borwein BB2 inverse-Hessian scale `(s . y) / (y . y)`.
+/// Returns `fallback` when the quotient is not finite and positive.
+/// ABI minor 76.
+inline double lbfgs_bb2_inverse_scale(double const* s, double const* y, std::size_t n,
+                                      double fallback) noexcept {
+    return rgmin_lbfgs_bb2_inverse_scale(s, y, n, fallback);
+}
+
+/// Zero one span of an L-BFGS pair whose index-order dot is finite and
+/// not positive. A bad span leaves both buffers as passed. ABI minor 76.
+inline void lbfgs_exclude_nonpositive_block(double* s, double* y, std::size_t n,
+                                            std::size_t offset, std::size_t length) noexcept {
+    rgmin_lbfgs_exclude_nonpositive_block(s, y, n, offset, length);
+}
+
 /// RAII Stiefel St(n, p), SPD(p), rigid quotient or product manifold. Every pointer
 /// argument is a caller-owned column-major buffer of len() doubles; a
 /// product packs its factors in order. A refused call throws

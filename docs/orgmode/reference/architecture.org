@@ -86,7 +86,7 @@ python3 docs/figures/architecture/draw_hourglass.py
 - =rgmin_solver_create= / =rgmin_solver_step= / =rgmin_solver_free= ::
   The session half of the waist.
   Callbacks are arguments of each step, not stored on the handle.
-  =include/rgmin.h= sets =abi_major= 1, =abi_minor= 75 and
+  =include/rgmin.h= sets =abi_major= 1, =abi_minor= 76 and
   =layout_revision= 7.
   Minor 49 adds =StopReason= on the report, the opt-in unmet-stop
   error, and the backward-error polish. A zero iteration budget
@@ -132,6 +132,14 @@ python3 docs/figures/architecture/draw_hourglass.py
   the formula writes the same bits. A stored bit that changes returns
   =RGMIN_SUCCESS=. The curvature product is =vecops::dot=. No struct
   changes, so the layout revision stays 7.
+  Minor 74 adds =rgmin_solver_set_cg_probe=, the Sheppard, Terrell
+  and Henkelman secant step for unconstrained nonlinear CG. The step
+  length is slope/curvature. Curvature that is not positive and finite
+  uses a positive finite per-atom cap as the coefficient of the unit
+  direction, then the Euclidean cap, then =istep= times the Euclidean
+  length of the direction, and the direction norm when that length is
+  not positive and finite.
+  No struct changes, so the layout revision stays 7.
   Minor 75 adds =rgmin_sr1_hessian_update=, the dense SR1 Hessian
   update of Nocedal and Wright equation 6.24. The matrix is row-major
   and updated in place. With =d = y - B s= the call returns
@@ -144,6 +152,13 @@ python3 docs/figures/architecture/draw_hourglass.py
   the one =sr1_hessian_update= forms. The entry calls
   =sr1_hessian_update=. No struct changes, so the layout revision
   stays 7.
+  Minor 76 adds =rgmin_lbfgs_bb2_inverse_scale= and
+  =rgmin_lbfgs_exclude_nonpositive_block=. The scale is =(s·y)/(y·y)=
+  when that quotient is finite and positive, and the caller's fallback
+  otherwise. The block helper zeros one =s= and =y= span whose
+  index-order dot is finite and not positive. Both products are
+  =vecops::dot_ordered=.
+  No struct changes, so the layout revision stays 7.
   =rgmin_abi_compatible= checks the major version and the layout revision only.
 - =DistanceConstraints= :: Holonomic atom-pair distances for a session.
   SHAKE, LINCS and SETTLE return each trial to the set.

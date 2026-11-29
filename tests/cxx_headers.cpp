@@ -1130,6 +1130,34 @@ int sr1_hessian_update_rank_one() {
     return 0;
 }
 
+int lbfgs_curvature_helpers() {
+    double s[2] = {1.0, 0.0};
+    double y[2] = {2.0, 2.0};
+    if (rgmin::lbfgs_bb2_inverse_scale(s, y, 2, 0.01) != 0.25) {
+        std::fprintf(stderr, "bb2 scale\n");
+        return 48;
+    }
+    if (xts::optimize::lbfgs_bb2_inverse_scale(s, y, 0, 0.01) != 0.01) {
+        std::fprintf(stderr, "bb2 empty alias\n");
+        return 48;
+    }
+    double xs[3] = {1.0, -2.0, 3.0};
+    double ys[3] = {1.0, 1.0, 4.0};
+    rgmin::lbfgs_exclude_nonpositive_block(xs, ys, 3, 0, 2);
+    if (xs[0] != 0.0 || xs[1] != 0.0 || xs[2] != 3.0 || ys[0] != 0.0 || ys[1] != 0.0 ||
+        ys[2] != 4.0) {
+        std::fprintf(stderr, "excluded span\n");
+        return 48;
+    }
+    double kept = 7.0;
+    rgmin::lbfgs_exclude_nonpositive_block(&kept, nullptr, 1, 0, 1);
+    if (kept != 7.0) {
+        std::fprintf(stderr, "null exclude wrote\n");
+        return 48;
+    }
+    return 0;
+}
+
 int main() {
     int probe = cg_probe_option();
     if (probe != 0) return probe;
@@ -1395,6 +1423,10 @@ int main() {
     int sphere = sphere_linesearch();
     if (sphere != 0) {
         return sphere;
+    }
+    int curvature = lbfgs_curvature_helpers();
+    if (curvature != 0) {
+        return curvature;
     }
     return constrained();
 }

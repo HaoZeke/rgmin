@@ -5,6 +5,7 @@
 # ABI minor 73 adds rgmin_bfgs_hessian_update.
 # ABI minor 74 adds rgmin_solver_set_cg_probe.
 # ABI minor 75 adds rgmin_sr1_hessian_update.
+# ABI minor 76 adds rgmin_lbfgs_bb2_inverse_scale and rgmin_lbfgs_exclude_nonpositive_block.
 rgmin_abi_compatible
 rgmin_abi_stamp
 rgmin_backward_error_floor
@@ -28,7 +29,9 @@ rgmin_gromacs_steep_max_constraint_shrinks
 rgmin_last_constraint_error
 rgmin_last_error
 rgmin_last_error_message
+rgmin_lbfgs_bb2_inverse_scale
 rgmin_lbfgs_direction
+rgmin_lbfgs_exclude_nonpositive_block
 rgmin_lbfgs_pairs_clear
 rgmin_lbfgs_pairs_count
 rgmin_lbfgs_pairs_create

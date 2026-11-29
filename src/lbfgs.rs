@@ -15,7 +15,11 @@
 //! search, and it is opt-in.
 //! [`LbfgsPairs`] and [`lbfgs_direction`] are the same two-loop with a
 //! caller-supplied `H0`. They return `-H g` and do not evaluate an
-//! objective.
+//! objective. [`lbfgs_bb2_inverse_scale`] is the scalar `H0`
+//! `(s·y)/(y·y)` when that quotient is finite and positive, and the
+//! caller's fallback otherwise. [`lbfgs_exclude_nonpositive_block`]
+//! zeros a span of a pair whose index-order dot is finite and not
+//! positive.
 //!
 //! eOn client `LBFGS::getStep` and `ParametersSSOTDefaults.h`,
 //! <https://github.com/TheochemUI/eOn>. Chill et al., *EON: software
@@ -47,8 +51,10 @@ use eindir_core::{DifferentiableObjective, Objective};
 
 mod cauchy;
 mod direction;
+mod helpers;
 
 pub use direction::{LbfgsH0, LbfgsPairs, lbfgs_direction};
+pub use helpers::{lbfgs_bb2_inverse_scale, lbfgs_exclude_nonpositive_block};
 
 /// eOn `[Optimizer] max_move`: the longest displacement of one atom in
 /// one step, in the coordinate length. The client default is 0.2.

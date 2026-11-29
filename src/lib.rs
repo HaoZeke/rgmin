@@ -240,7 +240,8 @@ pub use krylov::{
 };
 pub use lbfgs::{
     EON_FINITE_DIFFERENCE, EON_INVERSE_CURVATURE, EON_MAX_MOVE, GradNorm, LBFGSB_FACTR,
-    LBFGSB_FTOL, Lbfgs, LbfgsBuilder, LbfgsH0, LbfgsPairs, LbfgsStep, lbfgs_direction,
+    LBFGSB_FTOL, Lbfgs, LbfgsBuilder, LbfgsH0, LbfgsPairs, LbfgsStep, lbfgs_bb2_inverse_scale,
+    lbfgs_direction, lbfgs_exclude_nonpositive_block,
 };
 #[cfg(feature = "highs")]
 pub use lbfgs_qp::HighsStep;

@@ -32,7 +32,8 @@ use crate::{
     HessianObjective, HessianOracle, HessianVector, HvpOracle, LbfgsH0, LbfgsPairs, LineSearch,
     ManifoldKind, Method, NewtonKind, Oracle, Preconditioner, QnStep, Restart, RiemannianManifold,
     Rlbfgs, ScgOptions, ScgParams, ScgStepTolerance, SearchStep, Solver, SpdMetric,
-    StiefelRetraction, StopNorm, SuppliedSearch, lowest_eigenpairs, lowest_eigenpairs_precond,
+    StiefelRetraction, StopNorm, SuppliedSearch, lbfgs_bb2_inverse_scale,
+    lbfgs_exclude_nonpositive_block, lowest_eigenpairs, lowest_eigenpairs_precond,
     lowest_eigenpairs_projected, lowest_mode, lowest_mode_precond_with, minimize_method,
     minimize_method_hess, minimize_method_hvp, minimize_newton_cg, minimize_newton_cg_precond,
     minimize_rlbfgs, minimize_scg_exact_with_options, minimize_scg_with_options,
@@ -109,7 +110,7 @@ pub struct rgmin_abi_stamp_t {
 }
 
 pub const RGMIN_ABI_VERSION_MAJOR: u16 = 1;
-pub const RGMIN_ABI_VERSION_MINOR: u16 = 75;
+pub const RGMIN_ABI_VERSION_MINOR: u16 = 76;
 pub const RGMIN_ABI_LAYOUT_REVISION: u16 = 7;
 
 /// Method tag. Keep this a closed C enum; Rust [`Method`] is the source.
@@ -5439,6 +5440,124 @@ fn lbfgs_direction_c(
             rgmin_status_t::RGMIN_SUCCESS
         }
         Err(err) => status_from_error(&err),
+    }
+}
+
+fn f64_count_fits(n: usize) -> bool {
+    n.checked_mul(std::mem::size_of::<f64>())
+        .is_some_and(|bytes| bytes <= isize::MAX as usize)
+}
+
+fn f64_ranges_overlap(a: *const f64, a_len: usize, b: *const f64, b_len: usize) -> bool {
+    if a_len == 0 || b_len == 0 {
+        return false;
+    }
+    let Some(a_bytes) = a_len.checked_mul(std::mem::size_of::<f64>()) else {
+        return true;
+    };
+    let Some(b_bytes) = b_len.checked_mul(std::mem::size_of::<f64>()) else {
+        return true;
+    };
+    let Some(a_end) = a.addr().checked_add(a_bytes) else {
+        return true;
+    };
+    let Some(b_end) = b.addr().checked_add(b_bytes) else {
+        return true;
+    };
+    a.addr() < b_end && b.addr() < a_end
+}
+
+/// Barzilai-Borwein BB2 inverse-Hessian scale `(s · y) / (y · y)`.
+///
+/// Returns the quotient when it is finite and positive. Every other
+/// case returns `fallback`. A null pointer, `n == 0`, and a byte
+/// length that does not fit are not read. Any other call reads both
+/// buffers in full. A constant diagonal equal to the result matches
+/// [`crate::LbfgsH0::Scale`] bit for bit. The call does not change
+/// [`rgmin_last_error`]. ABI minor 76.
+///
+/// # Safety
+/// `s` and `y` are null, or each points at `n` readable doubles.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rgmin_lbfgs_bb2_inverse_scale(
+    s: *const f64,
+    y: *const f64,
+    n: usize,
+    fallback: f64,
+) -> f64 {
+    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe {
+        bb2_inverse_scale_c(s, y, n, fallback)
+    })) {
+        Ok(scale) => scale,
+        Err(_) => fallback,
+    }
+}
+
+unsafe fn bb2_inverse_scale_c(s: *const f64, y: *const f64, n: usize, fallback: f64) -> f64 {
+    if s.is_null() || y.is_null() || n == 0 || !f64_count_fits(n) {
+        return fallback;
+    }
+    let s = unsafe { slice::from_raw_parts(s, n) };
+    let y = unsafe { slice::from_raw_parts(y, n) };
+    lbfgs_bb2_inverse_scale(ArrayView1::from(s), ArrayView1::from(y), fallback)
+}
+
+/// Zero the span of an L-BFGS pair whose curvature is not positive.
+///
+/// When both pointers are non-null, `length` is positive, and
+/// `offset + length` fits in `n` and in a slice, a finite dot that is
+/// not positive sets both spans to 0. Every other combination leaves
+/// the buffers as passed. A null pointer, a zero length, an offset or
+/// length that overflows, and a span past `n` are not read. Any valid
+/// span is read in full before either buffer is written. Aliased
+/// regions are copied before either is written. The call does not
+/// change [`rgmin_last_error`]. ABI minor 76.
+///
+/// # Safety
+/// `s` and `y` are null, or each points at `n` writable doubles.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rgmin_lbfgs_exclude_nonpositive_block(
+    s: *mut f64,
+    y: *mut f64,
+    n: usize,
+    offset: usize,
+    length: usize,
+) {
+    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe {
+        exclude_nonpositive_block_c(s, y, n, offset, length);
+    }));
+}
+
+unsafe fn exclude_nonpositive_block_c(
+    s: *mut f64,
+    y: *mut f64,
+    n: usize,
+    offset: usize,
+    length: usize,
+) {
+    if s.is_null() || y.is_null() || length == 0 {
+        return;
+    }
+    let Some(end) = offset.checked_add(length) else {
+        return;
+    };
+    if end > n || !f64_count_fits(offset) || !f64_count_fits(length) {
+        return;
+    }
+    let s_ptr = unsafe { s.add(offset) };
+    let y_ptr = unsafe { y.add(offset) };
+    if f64_ranges_overlap(s_ptr, length, y_ptr, length) {
+        let mut s_span = unsafe { slice::from_raw_parts(s_ptr, length) }.to_vec();
+        let mut y_span = unsafe { slice::from_raw_parts(y_ptr, length) }.to_vec();
+        lbfgs_exclude_nonpositive_block(&mut s_span, &mut y_span, 0, length);
+        unsafe {
+            std::ptr::copy_nonoverlapping(s_span.as_ptr(), s_ptr, length);
+            std::ptr::copy_nonoverlapping(y_span.as_ptr(), y_ptr, length);
+        }
+    } else {
+        let s_span = unsafe { slice::from_raw_parts_mut(s_ptr, length) };
+        let y_span = unsafe { slice::from_raw_parts_mut(y_ptr, length) };
+        lbfgs_exclude_nonpositive_block(s_span, y_span, 0, length);
     }
 }
 

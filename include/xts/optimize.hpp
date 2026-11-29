@@ -34,6 +34,8 @@ using rgmin::ConstraintError;
 using rgmin::ConstraintSolver;
 using rgmin::DistanceConstraints;
 using rgmin::LbfgsPairs;
+using rgmin::lbfgs_bb2_inverse_scale;
+using rgmin::lbfgs_exclude_nonpositive_block;
 using rgmin::Manifold;
 
 using rgmin::EigenKind;

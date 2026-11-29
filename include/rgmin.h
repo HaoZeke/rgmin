@@ -85,7 +85,7 @@ typedef struct rgmin_abi_stamp_t {
 } rgmin_abi_stamp_t;
 
 #define RGMIN_ABI_VERSION_MAJOR 1
-#define RGMIN_ABI_VERSION_MINOR 75
+#define RGMIN_ABI_VERSION_MINOR 76
 /* 37 linesearch, 38 lbfgs_direction, 39 rgmin_lowest_eigenpairs.
  * 40 is the 0.6.0 union with the 0.5.2 C surface.
  * 41 rgmin_manifold_handle_t, 42 rgmin_lowest_eigenpairs_ex,
@@ -135,7 +135,13 @@ typedef struct rgmin_abi_stamp_t {
  * 74 rgmin_solver_set_cg_probe. No struct changes, so the layout
  *    revision stays 7.
  * 75 rgmin_sr1_hessian_update, the dense SR1 Hessian update.
- *    No struct changes, so the layout revision stays 7. */
+ *    No struct changes, so the layout revision stays 7.
+ * 76 rgmin_lbfgs_bb2_inverse_scale and
+ *    rgmin_lbfgs_exclude_nonpositive_block. The scale is (s . y) / (y . y)
+ *    when that quotient is finite and positive, and the caller's fallback
+ *    otherwise. The block helper zeros one s and y span whose index-order
+ *    dot is finite and not positive. No struct changes, so the layout
+ *    revision stays 7. */
 #define RGMIN_ABI_LAYOUT_REVISION 7
 /* Layout revision 7. rgmin_control_t is maxiter, gtol, istep, memory,
  * maxmove, noise_eps, noise_c, require_convergence, noise_eps_f.
@@ -1382,6 +1388,30 @@ rgmin_status_t rgmin_lbfgs_direction(const rgmin_lbfgs_pairs_t *pairs,
                                      const double *grad, const double *h0_diag,
                                      rgmin_h0_fn apply_h0, void *user, double *dir,
                                      size_t n);
+/** Barzilai-Borwein BB2 inverse-Hessian scale `(s . y) / (y . y)`.
+ *  Returns the quotient when `n` is positive, both pointers are
+ *  non-null, `s . y` is finite and positive, `y . y` is finite and
+ *  positive, and the quotient is finite and positive. Every other
+ *  case returns `fallback`. A null pointer, `n == 0`, and a byte
+ *  length that does not fit are not read. Any other call reads both
+ *  buffers in full. The dot is the index-order sum. A constant
+ *  `h0_diag` equal to the result matches `LbfgsH0::Scale` bit for
+ *  bit (`H0 = gamma I`). Pass that diagonal to
+ *  \ref rgmin_lbfgs_direction. ABI minor 76. */
+double rgmin_lbfgs_bb2_inverse_scale(const double *s, const double *y,
+                                     size_t n, double fallback);
+/** Zero the span of an L-BFGS pair whose curvature is not positive.
+ *  When both pointers are non-null, `length` is positive, and
+ *  `offset + length` fits in `n` and in a slice, let `c` be the
+ *  index-order dot of that span. When `c` is finite and `c <= 0`,
+ *  both spans are set to 0. Every other combination, including a
+ *  null pointer, a bad span, and an overflowing `offset + length`,
+ *  leaves the buffers as passed. A null pointer, a zero length, an
+ *  offset or length that overflows, and a span past `n` are not read.
+ *  Any valid span is read in full before either buffer is written.
+ *  The two regions may alias. ABI minor 76. */
+void rgmin_lbfgs_exclude_nonpositive_block(double *s, double *y, size_t n,
+                                           size_t offset, size_t length);
 
 /** Two-loop `d = -H g` with no evaluation and no push. Empty memory
  *  is steepest descent (`-g`). Writes \a n entries to \a dir. */

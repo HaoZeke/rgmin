@@ -1265,6 +1265,8 @@ fn lowest_eigenpair_elpa_is_unavailable() {
     assert_eq!(status, rgmin_status_t::RGMIN_UNAVAILABLE);
 }
 
+/// ABI minor 76 adds `rgmin_lbfgs_bb2_inverse_scale` and
+/// `rgmin_lbfgs_exclude_nonpositive_block`.
 /// ABI minor 75 adds `rgmin_sr1_hessian_update`.
 /// ABI minor 74 adds `rgmin_solver_set_cg_probe`.
 /// ABI minor 73 adds `rgmin_bfgs_hessian_update`.
@@ -1307,7 +1309,7 @@ fn lowest_eigenpair_elpa_is_unavailable() {
 fn abi_stamp_identifies_this_optimizer_layout() {
     let stamp = rgmin_abi_stamp();
     assert_eq!(stamp.abi_major, 1);
-    assert_eq!(stamp.abi_minor, 75);
+    assert_eq!(stamp.abi_minor, 76);
     assert_eq!(stamp.layout_revision, 7);
     assert_eq!(rgmin_stop_t::RGMIN_STOP_LINE_SEARCH_ROUNDING as i32, 9);
     assert_eq!(unsafe { rgmin_abi_compatible(&stamp) }, 1);

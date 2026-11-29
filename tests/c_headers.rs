@@ -18,7 +18,7 @@ use rgmin::{
     ScgStepTolerance,
 };
 
-/// The public header's ABI minor is 75.
+/// The public header's ABI minor is 76.
 #[test]
 fn public_c_header_compiles_and_checks_the_abi() {
     consumer::compile_and_run("tests/ffi_smoke.c", "rgmin_public_c_header", &[]);
@@ -76,8 +76,15 @@ fn c_header_links_the_sr1_hessian_probe() {
 
 #[test]
 fn c_header_reads_riemannian_cg_through_the_xts_aliases() {
-    assert_eq!(RGMIN_ABI_VERSION_MINOR, 75);
+    assert_eq!(RGMIN_ABI_VERSION_MINOR, 76);
     consumer::compile_and_run("tests/c_xts_rcg.c", "rgmin_c_xts_rcg", &[]);
+}
+
+/// ABI minor 76. The C consumer checks the BB2 scale, the curvature
+/// span, null and huge lengths, and the xts aliases.
+#[test]
+fn c_header_scales_and_gates_an_lbfgs_pair() {
+    consumer::compile_and_run("tests/c_lbfgs_helpers.c", "rgmin_c_lbfgs_helpers", &[]);
 }
 
 #[test]

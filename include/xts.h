@@ -230,6 +230,8 @@ typedef rgmin_h0_fn xts_h0_fn;
 #define xts_lbfgs_pairs_clear rgmin_lbfgs_pairs_clear
 #define xts_lbfgs_pairs_free rgmin_lbfgs_pairs_free
 #define xts_lbfgs_direction rgmin_lbfgs_direction
+#define xts_lbfgs_bb2_inverse_scale rgmin_lbfgs_bb2_inverse_scale
+#define xts_lbfgs_exclude_nonpositive_block rgmin_lbfgs_exclude_nonpositive_block
 #define xts_lowest_eigenpairs rgmin_lowest_eigenpairs
 #define xts_manifold_stiefel rgmin_manifold_stiefel
 #define xts_manifold_spd rgmin_manifold_spd
