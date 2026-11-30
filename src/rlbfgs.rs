@@ -12,7 +12,7 @@
 //! <https://doi.org/10.1137/S1052623499354242>.
 //!
 //! The search direction is the two-loop product. The step length is the
-//! Armijo–Goldstein backtrack from a unit trial, which does not need a
+//! Armijo-Goldstein backtrack from a unit trial, which does not need a
 //! differentiated retraction. A new pair is stored only when it passes
 //! the cautious curvature test. The vector transport is the parallel
 //! transport of the exponential map when that pair exists, and the
