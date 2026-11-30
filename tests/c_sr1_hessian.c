@@ -1,6 +1,8 @@
 /* Dense SR1 Hessian update through the public header.
  * Row-major n by n, updated in place. B + d d^T / (d . s), d = y - B s.
- * RGMIN_HESSIAN_UPDATE_SKIPPED leaves the buffer alone. */
+ * RGMIN_HESSIAN_CURVATURE_REFUSED leaves the buffer alone when a
+ * denominator floor hits. RGMIN_HESSIAN_UPDATE_SKIPPED leaves it
+ * alone when the correction stores the same bits. */
 
 #include <math.h>
 #include <stdio.h>
@@ -35,7 +37,8 @@ int main(void) {
         fprintf(stderr, "sr1 symbol missing\n");
         return 2;
     }
-    if (RGMIN_ABI_VERSION_MINOR < 75) {
+    if (RGMIN_ABI_VERSION_MINOR < 77 ||
+        RGMIN_SR1_DENOMINATOR_SKIP != 1e-8 || RGMIN_HESSIAN_CURVATURE_FLOOR != 1e-12) {
         fprintf(stderr, "ABI minor %d\n", RGMIN_ABI_VERSION_MINOR);
         return 2;
     }
@@ -56,15 +59,55 @@ int main(void) {
     }
 
     memcpy(saved, kept, sizeof saved);
-    if (rgmin_sr1_hessian_update(2, kept, axis, y_floor) != RGMIN_HESSIAN_UPDATE_SKIPPED ||
+    if (rgmin_sr1_hessian_update(2, kept, axis, y_floor) != RGMIN_HESSIAN_CURVATURE_REFUSED ||
+        strcmp(rgmin_last_error(), "rgmin_sr1_hessian_update: |d.s| <= curvature floor") != 0 ||
         !same(kept, saved, 4)) {
         fprintf(stderr, "absolute floor rc message [%s]\n", rgmin_last_error());
         return 5;
     }
-    if (rgmin_sr1_hessian_update(2, kept, axis, y_rel) != RGMIN_HESSIAN_UPDATE_SKIPPED ||
+    if (rgmin_sr1_hessian_update(2, kept, axis, y_rel) != RGMIN_HESSIAN_CURVATURE_REFUSED ||
+        strcmp(rgmin_last_error(), "rgmin_sr1_hessian_update: |d.s| < relative denominator floor") !=
+            0 ||
         !same(kept, saved, 4)) {
         fprintf(stderr, "relative floor rc message [%s]\n", rgmin_last_error());
         return 6;
+    }
+
+    /* d = [1e-13, 1], s = [1, 0], B = 0. nrm2 is at least the largest
+     * absolute component, so a product below the factor times those
+     * components is also below the relative floor. The absolute check
+     * is the one last_error names. */
+    {
+        double both[4] = {0.0, 0.0, 0.0, 0.0};
+        double saved_both[4];
+        double s_both[2] = {1.0, 0.0};
+        double y_both[2] = {1e-13, 1.0};
+        double ds = y_both[0] * s_both[0] + y_both[1] * s_both[1];
+        double ad = ds < 0.0 ? -ds : ds;
+        double dmax = y_both[0] < 0.0 ? -y_both[0] : y_both[0];
+        double ay1 = y_both[1] < 0.0 ? -y_both[1] : y_both[1];
+        double smax = s_both[0] < 0.0 ? -s_both[0] : s_both[0];
+        double as1 = s_both[1] < 0.0 ? -s_both[1] : s_both[1];
+        if (ay1 > dmax) {
+            dmax = ay1;
+        }
+        if (as1 > smax) {
+            smax = as1;
+        }
+        memcpy(saved_both, both, sizeof saved_both);
+        if (!(ad <= RGMIN_HESSIAN_CURVATURE_FLOOR &&
+              ad < RGMIN_SR1_DENOMINATOR_SKIP * dmax * smax)) {
+            fprintf(stderr, "overlap did not trip both floors ds=%g bound=%g\n", ds,
+                    RGMIN_SR1_DENOMINATOR_SKIP * dmax * smax);
+            return 16;
+        }
+        if (rgmin_sr1_hessian_update(2, both, s_both, y_both) != RGMIN_HESSIAN_CURVATURE_REFUSED ||
+            strcmp(rgmin_last_error(), "rgmin_sr1_hessian_update: |d.s| <= curvature floor") !=
+                0 ||
+            !same(both, saved_both, 4)) {
+            fprintf(stderr, "overlap order rc message [%s]\n", rgmin_last_error());
+            return 17;
+        }
     }
 
     if (rgmin_sr1_hessian_update(-3, kept, axis, y_rel) != RGMIN_INVALID_PARAMETER ||
@@ -113,6 +156,25 @@ int main(void) {
             strcmp(rgmin_last_error(), fit) != 0 || !same(kept, saved, 4)) {
             fprintf(stderr, "matrix fit rc message [%s]\n", rgmin_last_error());
             return 13;
+        }
+    }
+
+    /* The rank-one term underflows, so every stored bit stays put. */
+    {
+        double same_h[4] = {0.0, 0.0, 0.0, 5.0};
+        double saved_same[4];
+        double s_same[2] = {1e154, 0.0};
+        double y_same[2] = {1e-165, 0.0};
+        memcpy(saved_same, same_h, sizeof saved_same);
+        if (rgmin_sr1_hessian_update(-1, same_h, s_same, y_same) != RGMIN_INVALID_PARAMETER) {
+            return 14;
+        }
+        char stale[128];
+        snprintf(stale, sizeof stale, "%s", rgmin_last_error());
+        if (rgmin_sr1_hessian_update(2, same_h, s_same, y_same) != RGMIN_HESSIAN_UPDATE_SKIPPED ||
+            !same(same_h, saved_same, 4) || strcmp(rgmin_last_error(), stale) != 0) {
+            fprintf(stderr, "same-bits rc message [%s]\n", rgmin_last_error());
+            return 15;
         }
     }
     return 0;

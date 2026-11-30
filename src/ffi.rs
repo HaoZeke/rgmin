@@ -24,8 +24,8 @@ use ndarray::{Array1, Array2, ArrayView1, ArrayView2};
 
 use crate::holonomic::{ConstraintError, ConstraintSolver, DistanceConstraints};
 use crate::precon::{ExpParams, ExpState, Neighbours};
-use crate::qn::sr1_hessian_update;
-use crate::qn_irc::bfgs_hessian_update_checked;
+use crate::qn::{Sr1HessianOutcome, sr1_hessian_update};
+use crate::qn_irc::{BfgsHessianOutcome, bfgs_hessian_outcome};
 use crate::{
     Accept, ApplyBlockPreconditioner, ApplyHessian, Conjugacy, Control, DirectionalCurvature,
     EigenParams, EigensolverKind, Error, GromacsCgConfig, GromacsLbfgsConfig, GromacsSteepConfig,
@@ -63,8 +63,15 @@ pub enum rgmin_status_t {
     /// ABI minor 55.
     RGMIN_NOT_CONVERGED = 7,
     /// Dense Hessian update left every stored bit unchanged.
-    /// ABI minor 73. SR1 returns the same code.
+    /// The formula stored the same bits, or an SR1 step, gradient
+    /// change, or denominator was not finite. A curvature-floor
+    /// refusal is [`rgmin_status_t::RGMIN_HESSIAN_CURVATURE_REFUSED`].
+    /// ABI minor 73. Before ABI minor 77 this code also reported the floor.
     RGMIN_HESSIAN_UPDATE_SKIPPED = 8,
+    /// Curvature floor refused a dense Hessian update. The buffer is
+    /// unchanged and [`rgmin_last_error`] names the product.
+    /// ABI minor 77.
+    RGMIN_HESSIAN_CURVATURE_REFUSED = 9,
 }
 
 fn status_from_error(e: &Error) -> rgmin_status_t {
@@ -110,7 +117,7 @@ pub struct rgmin_abi_stamp_t {
 }
 
 pub const RGMIN_ABI_VERSION_MAJOR: u16 = 1;
-pub const RGMIN_ABI_VERSION_MINOR: u16 = 76;
+pub const RGMIN_ABI_VERSION_MINOR: u16 = 77;
 pub const RGMIN_ABI_LAYOUT_REVISION: u16 = 7;
 
 /// Method tag. Keep this a closed C enum; Rust [`Method`] is the source.
@@ -9750,25 +9757,37 @@ pub extern "C" fn rgmin_eigen_options_default() -> rgmin_eigen_options_t {
 
 /// Dense BFGS update of a symmetric Hessian, Nocedal-Wright 6.19.
 ///
-/// This is [`bfgs_hessian_update_checked`]. `hessian` is row-major
-/// `n` by `n` and is updated in place. A symmetric finite input gives
-/// a bit-symmetric output. `step` and `gradient_change` each have
+/// This applies the same formula as [`crate::bfgs_hessian_update`].
+/// `hessian` is row-major `n` by `n`
+/// and is updated in place. A symmetric finite input gives a
+/// bit-symmetric output. `step` and `gradient_change` each have
 /// length `n`.
 ///
 /// Returns [`rgmin_status_t::RGMIN_SUCCESS`] when a stored bit changes.
-/// Returns [`rgmin_status_t::RGMIN_HESSIAN_UPDATE_SKIPPED`] and leaves
-/// the buffer unchanged when [`bfgs_hessian_update_checked`] reports
-/// no bit changed: `y . s` or the absolute value of `s^T H s` is at most
-/// 1e-12, or the formula writes the same bits. A negative `y . s` is
-/// that skip. A negative `s^T H s` whose absolute value is above
-/// 1e-12 is applied. The curvature product is [`crate::vecops::dot`],
-/// the same product the update uses. Returns
+/// Returns [`rgmin_status_t::RGMIN_HESSIAN_CURVATURE_REFUSED`], leaves
+/// the buffer unchanged, and sets [`rgmin_last_error`], when
+/// [`crate::vecops::dot`] of `gradient_change` and `step` is at most
+/// [`crate::qn_irc::HESSIAN_CURVATURE_FLOOR`], or when the absolute
+/// value of [`crate::vecops::dot`] of `step` and `hessian` times
+/// `step` is at most that floor. The first product is tested first,
+/// and the error names that product when both are at most the floor.
+/// A negative `y . s` is that refusal. A negative `s^T H s` whose
+/// absolute value is above the floor is applied. Both products are
+/// [`crate::vecops::dot`], the same product the update uses. Returns
+/// [`rgmin_status_t::RGMIN_HESSIAN_UPDATE_SKIPPED`] and leaves the
+/// buffer unchanged when the formula writes the same bits.
+/// [`rgmin_last_error`] is not set on that skip. Before ABI minor 77
+/// the floor refusal returned
+/// [`rgmin_status_t::RGMIN_HESSIAN_UPDATE_SKIPPED`]. Code 8 keeps
+/// that name and the same-bits no-op. Callers that treated code 8 as
+/// the floor refusal now read
+/// [`rgmin_status_t::RGMIN_HESSIAN_CURVATURE_REFUSED`]. Returns
 /// [`rgmin_status_t::RGMIN_INVALID_PARAMETER`] when `n` is not
 /// positive or a pointer is null, and [`rgmin_last_error`] names that
 /// refusal. An `n` whose matrix does not fit returns
 /// [`rgmin_status_t::RGMIN_INTERNAL_ERROR`], and [`rgmin_last_error`]
-/// names that failure. ABI minor 73. No struct changes, so the
-/// layout revision stays 7.
+/// names that failure. ABI minor 73. The floor status is ABI minor
+/// 77. No struct changes, so the layout revision stays 7.
 ///
 /// # Safety
 /// `hessian` is null or holds `n * n` writable doubles. `step` and
@@ -9817,8 +9836,19 @@ pub unsafe extern "C" fn rgmin_bfgs_hessian_update(
         let step = Array1::from(unsafe { slice::from_raw_parts(step, n) }.to_vec());
         let gradient_change =
             Array1::from(unsafe { slice::from_raw_parts(gradient_change, n) }.to_vec());
-        if !bfgs_hessian_update_checked(&mut matrix, &step, &gradient_change) {
-            return rgmin_status_t::RGMIN_HESSIAN_UPDATE_SKIPPED;
+        match bfgs_hessian_outcome(&mut matrix, &step, &gradient_change) {
+            BfgsHessianOutcome::RefusedGradientStep => {
+                set_last_error("rgmin_bfgs_hessian_update: y.s <= curvature floor");
+                return rgmin_status_t::RGMIN_HESSIAN_CURVATURE_REFUSED;
+            }
+            BfgsHessianOutcome::RefusedStepHessianStep => {
+                set_last_error("rgmin_bfgs_hessian_update: |s^T B s| <= curvature floor");
+                return rgmin_status_t::RGMIN_HESSIAN_CURVATURE_REFUSED;
+            }
+            BfgsHessianOutcome::Unchanged => {
+                return rgmin_status_t::RGMIN_HESSIAN_UPDATE_SKIPPED;
+            }
+            BfgsHessianOutcome::Updated => {}
         }
         let Some(updated) = matrix.as_slice() else {
             set_last_error("rgmin_bfgs_hessian_update: layout");
@@ -9838,19 +9868,28 @@ pub unsafe extern "C" fn rgmin_bfgs_hessian_update(
 /// `d` with itself divided by `d . s`.
 ///
 /// Returns [`rgmin_status_t::RGMIN_SUCCESS`] when a stored bit changes.
-/// Returns [`rgmin_status_t::RGMIN_HESSIAN_UPDATE_SKIPPED`] and leaves
-/// the buffer unchanged when `sr1_hessian_update` leaves every stored
-/// bit unchanged: `|d . s|` is at most 1e-12, `|d . s|` is below
-/// `1e-8 |d| |s|`, `step` or `gradient_change` is not finite, `d . s`
-/// is not finite, or the correction writes the same bits. `|d|` and
-/// `|s|` are [`crate::vecops::nrm2`], the lengths the update uses, and
-/// `d . s` is the product that function forms. Returns
+/// Returns [`rgmin_status_t::RGMIN_HESSIAN_CURVATURE_REFUSED`], leaves
+/// the buffer unchanged, and sets [`rgmin_last_error`], when the
+/// absolute value of `d . s` is at most
+/// [`crate::qn_irc::HESSIAN_CURVATURE_FLOOR`], or when that absolute
+/// value is below [`crate::SR1_DENOMINATOR_SKIP`] times
+/// [`crate::vecops::nrm2`] of `d` times [`crate::vecops::nrm2`] of
+/// `step`. The absolute comparison is tested first, and the error
+/// names `|d . s|` against that floor or against the relative
+/// denominator. `|d|` and `|s|` are [`crate::vecops::nrm2`], the
+/// lengths the update uses, and `d . s` is the product that function
+/// forms. Returns [`rgmin_status_t::RGMIN_HESSIAN_UPDATE_SKIPPED`] and
+/// leaves the buffer unchanged when `step` or `gradient_change` is
+/// not finite, when `d . s` is not finite, or when the correction
+/// writes the same bits. [`rgmin_last_error`] is not set on that skip.
+/// Before ABI minor 77 the floor refusals returned
+/// [`rgmin_status_t::RGMIN_HESSIAN_UPDATE_SKIPPED`]. Returns
 /// [`rgmin_status_t::RGMIN_INVALID_PARAMETER`] when `n` is not
 /// positive or a pointer is null, and [`rgmin_last_error`] names that
 /// refusal. An `n` whose matrix does not fit returns
 /// [`rgmin_status_t::RGMIN_INTERNAL_ERROR`], and [`rgmin_last_error`]
-/// names that failure. ABI minor 75. No struct changes, so the
-/// layout revision stays 7.
+/// names that failure. ABI minor 75. The floor status is ABI minor
+/// 77. No struct changes, so the layout revision stays 7.
 ///
 /// # Safety
 /// `hessian` is null or holds `n * n` writable doubles. `step` and
@@ -9889,7 +9928,6 @@ pub unsafe extern "C" fn rgmin_sr1_hessian_update(
             return rgmin_status_t::RGMIN_INTERNAL_ERROR;
         }
         let raw = unsafe { slice::from_raw_parts(hessian, len) };
-        let saved: Vec<u64> = raw.iter().map(|value| value.to_bits()).collect();
         let mut matrix = match Array2::from_shape_vec((n, n), raw.to_vec()) {
             Ok(matrix) => matrix,
             Err(_) => {
@@ -9900,17 +9938,24 @@ pub unsafe extern "C" fn rgmin_sr1_hessian_update(
         let step = Array1::from(unsafe { slice::from_raw_parts(step, n) }.to_vec());
         let gradient_change =
             Array1::from(unsafe { slice::from_raw_parts(gradient_change, n) }.to_vec());
-        sr1_hessian_update(&mut matrix, &step, &gradient_change);
+        let outcome = sr1_hessian_update(&mut matrix, &step, &gradient_change);
         let Some(updated) = matrix.as_slice() else {
             set_last_error("rgmin_sr1_hessian_update: layout");
             return rgmin_status_t::RGMIN_INTERNAL_ERROR;
         };
-        if updated
-            .iter()
-            .zip(saved.iter())
-            .all(|(value, bits)| value.to_bits() == *bits)
-        {
-            return rgmin_status_t::RGMIN_HESSIAN_UPDATE_SKIPPED;
+        match outcome {
+            Sr1HessianOutcome::RefusedAbsolute => {
+                set_last_error("rgmin_sr1_hessian_update: |d.s| <= curvature floor");
+                return rgmin_status_t::RGMIN_HESSIAN_CURVATURE_REFUSED;
+            }
+            Sr1HessianOutcome::RefusedRelative => {
+                set_last_error("rgmin_sr1_hessian_update: |d.s| < relative denominator floor");
+                return rgmin_status_t::RGMIN_HESSIAN_CURVATURE_REFUSED;
+            }
+            Sr1HessianOutcome::NonFinite | Sr1HessianOutcome::Unchanged => {
+                return rgmin_status_t::RGMIN_HESSIAN_UPDATE_SKIPPED;
+            }
+            Sr1HessianOutcome::Updated => {}
         }
         let dst = unsafe { slice::from_raw_parts_mut(hessian, len) };
         dst.copy_from_slice(updated);

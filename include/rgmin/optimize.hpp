@@ -79,6 +79,7 @@ enum class Status : int {
     UnmetStop = RGMIN_UNMET_STOP,
     NotConverged = RGMIN_NOT_CONVERGED,
     HessianUpdateSkipped = RGMIN_HESSIAN_UPDATE_SKIPPED,
+    HessianCurvatureRefused = RGMIN_HESSIAN_CURVATURE_REFUSED,
 };
 
 constexpr bool hessian_skip_differs_from_every_status() {
@@ -92,6 +93,7 @@ constexpr bool hessian_skip_differs_from_every_status() {
         static_cast<int>(Status::ConstraintError),
         static_cast<int>(Status::UnmetStop),
         static_cast<int>(Status::NotConverged),
+        static_cast<int>(Status::HessianCurvatureRefused),
     };
     for (int other : others) {
         if (skip == other) {

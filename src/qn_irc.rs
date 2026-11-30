@@ -17,7 +17,14 @@ use crate::hvp::sym_eig_jacobi;
 use crate::irc_trust::IrcTrust;
 use crate::vecops::{dot, nrm2};
 
-const CURVATURE: f64 = 1e-12;
+/// Absolute floor for a dense Hessian curvature product.
+///
+/// [`bfgs_hessian_update`] compares [`crate::vecops::dot`] of `y` and
+/// `s`, and the absolute value of [`crate::vecops::dot`] of `s` and
+/// `B s`, with this value. A product at most this value refuses the
+/// pair. The SR1 absolute denominator uses the same value. The C
+/// constant is `RGMIN_HESSIAN_CURVATURE_FLOOR`.
+pub const HESSIAN_CURVATURE_FLOOR: f64 = 1e-12;
 const DENOM_FLOOR: f64 = 1e-16;
 const ALPHA_MAXITER: usize = 64;
 
@@ -87,7 +94,7 @@ impl BfgsModel {
     /// Nocedal--Wright 6.19 on a MW pair. Skips when \(y^\top s \le 0\).
     pub fn update(&mut self, s: &Array1<f64>, y: &Array1<f64>) {
         let ys = crate::vecops::dot(y.view(), s.view());
-        if ys <= CURVATURE {
+        if ys <= HESSIAN_CURVATURE_FLOOR {
             return;
         }
         bfgs_hessian_update(&mut self.b, s, y);
@@ -107,31 +114,71 @@ impl BfgsModel {
     }
 }
 
-/// Whether the dense BFGS Hessian update refuses the pair.
+/// Why [`bfgs_hessian_outcome`] left the matrix as it was, or wrote it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum BfgsHessianOutcome {
+    /// A stored bit changed.
+    Updated,
+    /// The formula stored the same bits.
+    Unchanged,
+    /// [`crate::vecops::dot`] of `y` and `s` is at most
+    /// [`HESSIAN_CURVATURE_FLOOR`]. A negative product is this refusal.
+    RefusedGradientStep,
+    /// The absolute value of [`crate::vecops::dot`] of `s` and `B s`
+    /// is at most [`HESSIAN_CURVATURE_FLOOR`].
+    RefusedStepHessianStep,
+}
+
+/// BFGS Hessian update (Nocedal and Wright, eq. 6.19), with the reason the
+/// matrix did or did not change.
 ///
-/// `y . s` or the absolute value of `s^T B s` at most `1e-12` leaves
-/// the matrix unchanged. A negative `y . s` is that skip. A negative
-/// `s^T B s` whose absolute value is above the floor is accepted.
-pub(crate) fn bfgs_hessian_refused(b: &Array2<f64>, s: &Array1<f64>, y: &Array1<f64>) -> bool {
+/// The products are [`crate::vecops::dot`]. `y . s` is compared first.
+/// A negative `s^T B s` whose absolute value is above
+/// [`HESSIAN_CURVATURE_FLOOR`] is applied.
+pub(crate) fn bfgs_hessian_outcome(
+    b: &mut Array2<f64>,
+    s: &Array1<f64>,
+    y: &Array1<f64>,
+) -> BfgsHessianOutcome {
     let ys = dot(y.view(), s.view());
-    if ys <= CURVATURE {
-        return true;
+    if ys <= HESSIAN_CURVATURE_FLOOR {
+        return BfgsHessianOutcome::RefusedGradientStep;
     }
     let bs = b.dot(s);
     let sbs = dot(s.view(), bs.view());
-    sbs.abs() <= CURVATURE
+    if sbs.abs() <= HESSIAN_CURVATURE_FLOOR {
+        return BfgsHessianOutcome::RefusedStepHessianStep;
+    }
+    let saved: Vec<u64> = b.iter().map(|value| value.to_bits()).collect();
+    let n = s.len();
+    for i in 0..n {
+        for j in 0..n {
+            b[(i, j)] -= bs[i] * bs[j] / sbs;
+            b[(i, j)] += y[i] * y[j] / ys;
+        }
+    }
+    if b.iter()
+        .zip(saved.iter())
+        .any(|(value, bits)| value.to_bits() != *bits)
+    {
+        BfgsHessianOutcome::Updated
+    } else {
+        BfgsHessianOutcome::Unchanged
+    }
 }
 
 /// BFGS Hessian update, Nocedal--Wright 6.19:
 /// \(B_+ = B - (Bs)(Bs)^\top/(s^\top Bs) + yy^\top/(y^\top s)\).
 ///
 /// Leaves `b` unchanged when `y . s`, or the absolute value of
-/// `s^T B s`, is at most 1e-12. A negative `y . s` is that skip. A
-/// negative `s^T B s` whose absolute value is above 1e-12 is applied.
-/// The curvature product is [`crate::vecops::dot`].
+/// `s^T B s`, is at most [`HESSIAN_CURVATURE_FLOOR`]. A negative
+/// `y . s` is that refusal. A negative `s^T B s` whose absolute value
+/// is above the floor is applied. The curvature product is
+/// [`crate::vecops::dot`].
 ///
 /// Returns nothing. [`bfgs_hessian_update_checked`] reports whether
-/// any stored bit changed.
+/// any stored bit changed. The C entry reports the floor and the
+/// same-bits result as different statuses.
 pub fn bfgs_hessian_update(b: &mut Array2<f64>, s: &Array1<f64>, y: &Array1<f64>) {
     let _ = bfgs_hessian_update_checked(b, s, y);
 }
@@ -140,30 +187,15 @@ pub fn bfgs_hessian_update(b: &mut Array2<f64>, s: &Array1<f64>, y: &Array1<f64>
 ///
 /// Same formula and the same refusal as [`bfgs_hessian_update`].
 /// Leaves `b` unchanged when `y . s`, or the absolute value of
-/// `s^T B s`, is at most 1e-12. A negative `y . s` is that skip. A
-/// negative `s^T B s` whose absolute value is above 1e-12 is applied.
+/// `s^T B s`, is at most [`HESSIAN_CURVATURE_FLOOR`]. A negative
+/// `y . s` is that refusal. A negative `s^T B s` whose absolute value
+/// is above the floor is applied.
 ///
-/// Returns whether any stored bit changed. The curvature product is
-/// [`crate::vecops::dot`]. A formula that writes the same bits reports
-/// that nothing changed.
+/// Returns whether any stored bit changed. `false` covers a floor
+/// refusal and a formula that stores the same bits. The curvature
+/// product is [`crate::vecops::dot`].
 pub fn bfgs_hessian_update_checked(b: &mut Array2<f64>, s: &Array1<f64>, y: &Array1<f64>) -> bool {
-    if bfgs_hessian_refused(b, s, y) {
-        return false;
-    }
-    let saved: Vec<u64> = b.iter().map(|value| value.to_bits()).collect();
-    let ys = dot(y.view(), s.view());
-    let bs = b.dot(s);
-    let sbs = dot(s.view(), bs.view());
-    let n = s.len();
-    for i in 0..n {
-        for j in 0..n {
-            b[(i, j)] -= bs[i] * bs[j] / sbs;
-            b[(i, j)] += y[i] * y[j] / ys;
-        }
-    }
-    b.iter()
-        .zip(saved.iter())
-        .any(|(value, bits)| value.to_bits() != *bits)
+    bfgs_hessian_outcome(b, s, y) == BfgsHessianOutcome::Updated
 }
 
 /// Sella `QuasiNewton.get_s`. `order` negative-curvature modes keep
@@ -545,5 +577,47 @@ mod tests {
         assert!((sm[3] - 2.0).abs() < 1e-14);
         assert!((ym[0] - 2.0).abs() < 1e-14);
         assert!((ym[3] - 1.0).abs() < 1e-14);
+    }
+
+    /// `s = 1`, `y = 1e-13`, `B = 1e-13` is the curvature floor.
+    /// `s = 1`, `y = 2`, `B = 2` stores the same bits. `s = 1`,
+    /// `y = 4`, `B = 1` changes the stored value to 4.
+    #[test]
+    fn bfgs_update_splits_a_floor_refusal_from_unchanged_bits() {
+        let s = array![1.0];
+        let mut floor = Array2::from_elem((1, 1), 1e-13);
+        assert_eq!(
+            bfgs_hessian_outcome(&mut floor, &s, &array![1e-13]),
+            BfgsHessianOutcome::RefusedGradientStep
+        );
+        assert_eq!(floor[[0, 0]].to_bits(), 1e-13f64.to_bits());
+        assert!(!bfgs_hessian_update_checked(&mut floor, &s, &array![1e-13]));
+
+        let mut step_only = Array2::from_elem((1, 1), 1e-13);
+        assert_eq!(
+            bfgs_hessian_outcome(&mut step_only, &s, &array![1.0]),
+            BfgsHessianOutcome::RefusedStepHessianStep
+        );
+        assert_eq!(step_only[[0, 0]].to_bits(), 1e-13f64.to_bits());
+
+        let mut same = Array2::from_elem((1, 1), 2.0);
+        assert_eq!(
+            bfgs_hessian_outcome(&mut same, &s, &array![2.0]),
+            BfgsHessianOutcome::Unchanged
+        );
+        assert_eq!(same[[0, 0]].to_bits(), 2.0f64.to_bits());
+        assert!(!bfgs_hessian_update_checked(&mut same, &s, &array![2.0]));
+
+        let mut wrote = Array2::from_elem((1, 1), 1.0);
+        assert_eq!(
+            bfgs_hessian_outcome(&mut wrote, &s, &array![4.0]),
+            BfgsHessianOutcome::Updated
+        );
+        assert_eq!(wrote[[0, 0]].to_bits(), 4.0f64.to_bits());
+        assert!(bfgs_hessian_update_checked(
+            &mut Array2::from_elem((1, 1), 1.0),
+            &s,
+            &array![4.0]
+        ));
     }
 }

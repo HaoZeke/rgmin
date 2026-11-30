@@ -18,7 +18,23 @@ use crate::trust::{
 };
 
 const CURVATURE: f64 = 1e-12;
-const SR1_SKIP: f64 = 1e-8;
+
+/// Relative factor on an SR1 denominator.
+///
+/// The direct update refuses when `|d . s|` is at most
+/// [`crate::qn_irc::HESSIAN_CURVATURE_FLOOR`], and when `|d . s|` is
+/// below this factor times [`crate::vecops::nrm2`] of `d` times
+/// [`crate::vecops::nrm2`] of `s`. `d` is `y - B s`. The product
+/// `d . s` is the one `sr1_hessian_update` forms. The absolute
+/// comparison is tested first.
+///
+/// The inverse update refuses when `|u . y|` is below this factor
+/// times [`crate::vecops::nrm2`] of `u` times [`crate::vecops::nrm2`]
+/// of `y`, or when `|u . y|` is at most the local `CURVATURE`
+/// constant. `u` is `s - H y`. The product `u . y` is the one
+/// `sr1_inverse_update` forms. The relative comparison is tested
+/// first. The C constant is `RGMIN_SR1_DENOMINATOR_SKIP`.
+pub const SR1_DENOMINATOR_SKIP: f64 = 1e-8;
 
 /// Inverse-BFGS (Nocedal-Wright 6.17).
 ///
@@ -163,7 +179,9 @@ where
     O: DifferentiableObjective<f64> + ?Sized,
 {
     let _ = linesearch;
-    minimize_sr_trust(obj, init, control, sr1_hessian_update)
+    minimize_sr_trust(obj, init, control, |hessian, step, gradient_change| {
+        let _ = sr1_hessian_update(hessian, step, gradient_change);
+    })
 }
 
 /// Powell symmetric Broyden in the same trust region as SR1.
@@ -598,27 +616,65 @@ pub(crate) fn solve_dense(a: &Array2<f64>, rhs: &Array1<f64>) -> Option<Array1<f
     Some(x)
 }
 
+/// Why [`sr1_hessian_update`] left the matrix as it was, or wrote it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Sr1HessianOutcome {
+    /// A stored bit changed.
+    Updated,
+    /// The correction stored the same bits.
+    Unchanged,
+    /// `s`, `y`, or `d . s` is not finite. The matrix is unchanged.
+    NonFinite,
+    /// `|d . s|` is at most [`crate::qn_irc::HESSIAN_CURVATURE_FLOOR`].
+    RefusedAbsolute,
+    /// `|d . s|` is below [`SR1_DENOMINATOR_SKIP`] times the lengths.
+    RefusedRelative,
+}
+
 /// Direct SR1: `B += δ δᵀ / (δᵀ s)`, `δ = y - Bs` (Nocedal-Wright 6.24).
 ///
 /// Leaves `b` unchanged when `s` or `y` is not finite, when `δᵀ s` is
-/// not finite, when `|δᵀ s|` is at most 1e-12, or when `|δᵀ s|` is
-/// below `1e-8 |δ| |s|`.
-pub(crate) fn sr1_hessian_update(b: &mut Array2<f64>, s: &Array1<f64>, y: &Array1<f64>) {
+/// not finite, when `|δᵀ s|` is at most
+/// [`crate::qn_irc::HESSIAN_CURVATURE_FLOOR`], when `|δᵀ s|` is below
+/// [`SR1_DENOMINATOR_SKIP`] times the lengths, or when the correction
+/// stores the same bits. The lengths are [`crate::vecops::nrm2`]. The
+/// product `δᵀ s` is the one this function forms. The absolute
+/// comparison is tested before the relative one.
+pub(crate) fn sr1_hessian_update(
+    b: &mut Array2<f64>,
+    s: &Array1<f64>,
+    y: &Array1<f64>,
+) -> Sr1HessianOutcome {
     if s.iter().any(|v| !v.is_finite()) || y.iter().any(|v| !v.is_finite()) {
-        return;
+        return Sr1HessianOutcome::NonFinite;
     }
     let delta = y - &b.dot(s);
     let ds = delta.dot(s);
     let dn = l2(&delta);
     let sn = l2(s);
-    if !ds.is_finite() || ds.abs() <= CURVATURE || ds.abs() < SR1_SKIP * dn * sn {
-        return;
+    if !ds.is_finite() {
+        return Sr1HessianOutcome::NonFinite;
     }
+    if ds.abs() <= crate::qn_irc::HESSIAN_CURVATURE_FLOOR {
+        return Sr1HessianOutcome::RefusedAbsolute;
+    }
+    if ds.abs() < SR1_DENOMINATOR_SKIP * dn * sn {
+        return Sr1HessianOutcome::RefusedRelative;
+    }
+    let saved: Vec<u64> = b.iter().map(|value| value.to_bits()).collect();
     let n = s.len();
     for i in 0..n {
         for j in 0..n {
             b[(i, j)] += delta[i] * delta[j] / ds;
         }
+    }
+    if b.iter()
+        .zip(saved.iter())
+        .any(|(value, bits)| value.to_bits() != *bits)
+    {
+        Sr1HessianOutcome::Updated
+    } else {
+        Sr1HessianOutcome::Unchanged
     }
 }
 
@@ -629,7 +685,7 @@ pub(crate) fn sr1_inverse_update(h: &mut Array2<f64>, s: &Array1<f64>, y: &Array
     let uy = u.dot(y);
     let un = l2(&u);
     let yn = l2(y);
-    if uy.abs() < SR1_SKIP * un * yn || uy.abs() <= CURVATURE {
+    if uy.abs() < SR1_DENOMINATOR_SKIP * un * yn || uy.abs() <= CURVATURE {
         return;
     }
     let n = s.len();
@@ -761,6 +817,75 @@ mod update_tests {
         let frozen = b.clone();
         sr1_hessian_update(&mut b, &s, &y);
         assert_eq!(b, frozen);
+    }
+
+    /// The absolute floor, the relative floor, a correction that
+    /// stores the same bits, and a rank-one write are four outcomes.
+    #[test]
+    fn sr1_update_splits_a_floor_refusal_from_unchanged_bits() {
+        let axis = array![1.0, 0.0];
+        let mut absolute = array![[0.0, 0.0], [0.0, 7.5]];
+        let saved = absolute.clone();
+        assert_eq!(
+            sr1_hessian_update(&mut absolute, &axis, &array![1e-12, 0.0]),
+            Sr1HessianOutcome::RefusedAbsolute
+        );
+        assert_eq!(bits_of(&absolute), bits_of(&saved));
+
+        let mut relative = array![[0.0, 0.0], [0.0, 7.5]];
+        assert_eq!(
+            sr1_hessian_update(&mut relative, &axis, &array![1e-10, 1.0]),
+            Sr1HessianOutcome::RefusedRelative
+        );
+        assert_eq!(bits_of(&relative), bits_of(&saved));
+
+        let mut same = array![[0.0, 0.0], [0.0, 5.0]];
+        let s = array![1e154, 0.0];
+        let y = array![1e-165, 0.0];
+        let delta = &y - &same.dot(&s);
+        let ds = delta.dot(&s);
+        let rel = SR1_DENOMINATOR_SKIP * l2(&delta) * l2(&s);
+        assert!(ds.is_finite() && ds.abs() > crate::qn_irc::HESSIAN_CURVATURE_FLOOR);
+        assert!(ds.abs() >= rel);
+        let frozen = same.clone();
+        assert_eq!(
+            sr1_hessian_update(&mut same, &s, &y),
+            Sr1HessianOutcome::Unchanged
+        );
+        assert_eq!(bits_of(&same), bits_of(&frozen));
+
+        let mut wrote = Array2::<f64>::eye(2);
+        let step = array![1.0, 0.0];
+        let grad = array![4.0, 0.0];
+        assert_eq!(
+            sr1_hessian_update(&mut wrote, &step, &grad),
+            Sr1HessianOutcome::Updated
+        );
+        assert_eq!(wrote[(0, 0)].to_bits(), 4.0f64.to_bits());
+    }
+
+    /// `d = [1e-13, 1]` and `s = [1, 0]` meet both floors. The outcome
+    /// names the absolute comparison, which is tested first.
+    #[test]
+    fn sr1_update_names_the_absolute_floor_when_both_hold() {
+        let mut b = array![[0.0, 0.0], [0.0, 0.0]];
+        let s = array![1.0, 0.0];
+        let y = array![1e-13, 1.0];
+        let delta = &y - &b.dot(&s);
+        let ds = delta.dot(&s);
+        let rel = SR1_DENOMINATOR_SKIP * l2(&delta) * l2(&s);
+        assert_eq!(delta[0].to_bits(), 1e-13f64.to_bits());
+        assert_eq!(delta[1].to_bits(), 1.0f64.to_bits());
+        assert_eq!(s[0].to_bits(), 1.0f64.to_bits());
+        assert_eq!(s[1].to_bits(), 0.0f64.to_bits());
+        assert!(ds.abs() <= crate::qn_irc::HESSIAN_CURVATURE_FLOOR);
+        assert!(ds.abs() < rel);
+        let saved = bits_of(&b);
+        assert_eq!(
+            sr1_hessian_update(&mut b, &s, &y),
+            Sr1HessianOutcome::RefusedAbsolute
+        );
+        assert_eq!(bits_of(&b), saved);
     }
 
     /// `-B^{-1} g` is uphill when the curvature along `g` is negative.

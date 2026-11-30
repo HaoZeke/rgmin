@@ -299,10 +299,12 @@ pub use precon::{
     select_precon, sine_probe,
 };
 pub use pso::minimize_pso;
-pub use qn::{minimize_bfgs, minimize_lbfgs, minimize_sd, minimize_sr1, minimize_sr2};
+pub use qn::{
+    SR1_DENOMINATOR_SKIP, minimize_bfgs, minimize_lbfgs, minimize_sd, minimize_sr1, minimize_sr2,
+};
 pub use qn_irc::{
-    BfgsModel, bfgs_hessian_update, bfgs_hessian_update_checked, mw_pair, qn_get_s, qn_irc_get_s,
-    qn_irc_restricted, qn_irc_restricted_identity, qn_restricted, to_mw,
+    BfgsModel, HESSIAN_CURVATURE_FLOOR, bfgs_hessian_update, bfgs_hessian_update_checked, mw_pair,
+    qn_get_s, qn_irc_get_s, qn_irc_restricted, qn_irc_restricted_identity, qn_restricted, to_mw,
 };
 pub use qn_step::QnStep;
 pub use quickmin::{

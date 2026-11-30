@@ -1265,6 +1265,8 @@ fn lowest_eigenpair_elpa_is_unavailable() {
     assert_eq!(status, rgmin_status_t::RGMIN_UNAVAILABLE);
 }
 
+/// ABI minor 77 splits a Hessian curvature-floor refusal from the
+/// same-bits skip. `RGMIN_HESSIAN_UPDATE_SKIPPED` stays 8.
 /// ABI minor 76 adds `rgmin_lbfgs_bb2_inverse_scale` and
 /// `rgmin_lbfgs_exclude_nonpositive_block`.
 /// ABI minor 75 adds `rgmin_sr1_hessian_update`.
@@ -1309,7 +1311,7 @@ fn lowest_eigenpair_elpa_is_unavailable() {
 fn abi_stamp_identifies_this_optimizer_layout() {
     let stamp = rgmin_abi_stamp();
     assert_eq!(stamp.abi_major, 1);
-    assert_eq!(stamp.abi_minor, 76);
+    assert_eq!(stamp.abi_minor, 77);
     assert_eq!(stamp.layout_revision, 7);
     assert_eq!(rgmin_stop_t::RGMIN_STOP_LINE_SEARCH_ROUNDING as i32, 9);
     assert_eq!(unsafe { rgmin_abi_compatible(&stamp) }, 1);
@@ -6132,34 +6134,40 @@ fn bfgs_hessian_update_matches_the_rust_update_and_the_secant() {
     }
 }
 
-/// `y . s` at most 1e-12, a negative product, and `|s^T H s|` at most
-/// 1e-12 leave the buffer unchanged. One ulp above the floor is written.
+/// `y . s` at most the curvature floor, a negative product, and
+/// `|s^T H s|` at most that floor leave the buffer unchanged and
+/// return the floor status. The last error names the product.
+/// One ulp above the floor is written.
 #[test]
-fn bfgs_hessian_update_skips_curvature_at_most_one_e_minus_12() {
-    let floor = 1e-12_f64;
+fn bfgs_hessian_update_refuses_curvature_at_most_the_floor() {
+    let floor = rgmin::HESSIAN_CURVATURE_FLOOR;
     let eye = vec![1.0, 0.0, 0.0, 1.0];
     let axis = vec![1.0, 0.0];
+    let refused = rgmin_status_t::RGMIN_HESSIAN_CURVATURE_REFUSED;
 
     let mut h = eye.clone();
+    assert_eq!(c_bfgs(&mut h, &axis, &[floor, 0.0]), refused);
     assert_eq!(
-        c_bfgs(&mut h, &axis, &[floor, 0.0]),
-        rgmin_status_t::RGMIN_HESSIAN_UPDATE_SKIPPED
+        last_error_text(),
+        "rgmin_bfgs_hessian_update: y.s <= curvature floor"
     );
     assert!(bits_eq(&h, &eye));
     assert!(bits_eq(&rust_bfgs(&eye, &axis, &[floor, 0.0]), &eye));
 
     let mut h = eye.clone();
+    assert_eq!(c_bfgs(&mut h, &axis, &[-1.0, 0.2]), refused);
     assert_eq!(
-        c_bfgs(&mut h, &axis, &[-1.0, 0.2]),
-        rgmin_status_t::RGMIN_HESSIAN_UPDATE_SKIPPED
+        last_error_text(),
+        "rgmin_bfgs_hessian_update: y.s <= curvature floor"
     );
     assert!(bits_eq(&h, &eye));
 
     let zero = vec![0.0; 4];
     let mut h = zero.clone();
+    assert_eq!(c_bfgs(&mut h, &axis, &[1.0, 0.0]), refused);
     assert_eq!(
-        c_bfgs(&mut h, &axis, &[1.0, 0.0]),
-        rgmin_status_t::RGMIN_HESSIAN_UPDATE_SKIPPED
+        last_error_text(),
+        "rgmin_bfgs_hessian_update: |s^T B s| <= curvature floor"
     );
     assert!(bits_eq(&h, &zero));
     assert!(bits_eq(&rust_bfgs(&zero, &axis, &[1.0, 0.0]), &zero));
@@ -6290,12 +6298,13 @@ fn bfgs_hessian_update_rejects_an_n_whose_matrix_does_not_fit() {
     assert_eq!(h, saved);
 }
 
-/// Length-16 identity. ndarray's dot sits above 1e-12 and `vecops::dot`
-/// does not, so the update must leave the matrix unchanged and return
-/// [`rgmin_status_t::RGMIN_HESSIAN_UPDATE_SKIPPED`]. A pair that writes the same bits
-/// is that same status.
+/// Length-16 identity. ndarray's dot sits above the curvature floor and
+/// `vecops::dot` does not, so the update must leave the matrix unchanged
+/// and return [`rgmin_status_t::RGMIN_HESSIAN_CURVATURE_REFUSED`]. A pair
+/// that writes the same bits returns
+/// [`rgmin_status_t::RGMIN_HESSIAN_UPDATE_SKIPPED`].
 #[test]
-fn bfgs_hessian_update_skips_the_length_16_identity_straddle() {
+fn bfgs_hessian_update_refuses_the_length_16_identity_straddle() {
     let s = [
         0.7842453976366643,
         -0.2847391096666039,
@@ -6332,7 +6341,7 @@ fn bfgs_hessian_update_skips_the_length_16_identity_straddle() {
         2.1496578803195353e-13,
         1.9892574932509747e-13,
     ];
-    let floor = 1e-12;
+    let floor = rgmin::HESSIAN_CURVATURE_FLOOR;
     let nd = Array1::from_vec(s.to_vec()).dot(&Array1::from_vec(y.to_vec()));
     let vo = rgmin::vecops::dot(
         Array1::from_vec(s.to_vec()).view(),
@@ -6348,6 +6357,7 @@ fn bfgs_hessian_update_skips_the_length_16_identity_straddle() {
     }
     let saved = h.clone();
     let skip = rgmin_status_t::RGMIN_HESSIAN_UPDATE_SKIPPED;
+    let refused = rgmin_status_t::RGMIN_HESSIAN_CURVATURE_REFUSED;
     let others = [
         rgmin_status_t::RGMIN_SUCCESS,
         rgmin_status_t::RGMIN_INVALID_PARAMETER,
@@ -6357,15 +6367,62 @@ fn bfgs_hessian_update_skips_the_length_16_identity_straddle() {
         rgmin_status_t::RGMIN_CONSTRAINT_ERROR,
         rgmin_status_t::RGMIN_UNMET_STOP,
         rgmin_status_t::RGMIN_NOT_CONVERGED,
+        refused,
     ];
     for other in others {
         assert_ne!(skip, other, "skip {} collides", skip as i32);
     }
+    assert_eq!(skip as i32, 8);
+    assert_eq!(refused as i32, 9);
     eprintln!("RGMIN_HESSIAN_UPDATE_SKIPPED={}", skip as i32);
-    assert_eq!(c_bfgs(&mut h, &s, &y), skip);
+    eprintln!("RGMIN_HESSIAN_CURVATURE_REFUSED={}", refused as i32);
+    assert_eq!(c_bfgs(&mut h, &s, &y), refused);
+    assert_eq!(
+        last_error_text(),
+        "rgmin_bfgs_hessian_update: y.s <= curvature floor"
+    );
     assert!(bits_eq(&h, &saved));
     assert_eq!(c_bfgs(&mut h, &s, &s), skip);
     assert!(bits_eq(&h, &saved));
+}
+
+/// `s = 1`, `y = 1e-13`, `B = 1e-13` is a floor refusal. `s = 1`,
+/// `y = 2`, `B = 2` stores the same bits. `s = 1`, `y = 4`, `B = 1`
+/// stores 4.
+#[test]
+fn bfgs_hessian_update_splits_the_floor_from_the_same_bits() {
+    let mut floor = [1e-13];
+    assert_eq!(
+        c_bfgs(&mut floor, &[1.0], &[1e-13]),
+        rgmin_status_t::RGMIN_HESSIAN_CURVATURE_REFUSED
+    );
+    assert_eq!(
+        last_error_text(),
+        "rgmin_bfgs_hessian_update: y.s <= curvature floor"
+    );
+    assert_eq!(floor[0].to_bits(), 1e-13f64.to_bits());
+
+    let mut h = [1.0, 2.0, 3.0, 4.0];
+    assert_eq!(
+        unsafe { rgmin_bfgs_hessian_update(-1, h.as_mut_ptr(), floor.as_ptr(), floor.as_ptr()) },
+        rgmin_status_t::RGMIN_INVALID_PARAMETER
+    );
+    let stale = last_error_text();
+    let mut same = [2.0];
+    assert_eq!(
+        c_bfgs(&mut same, &[1.0], &[2.0]),
+        rgmin_status_t::RGMIN_HESSIAN_UPDATE_SKIPPED
+    );
+    assert_eq!(same[0].to_bits(), 2.0f64.to_bits());
+    assert_eq!(last_error_text(), stale);
+
+    let mut wrote = [1.0];
+    assert_eq!(
+        c_bfgs(&mut wrote, &[1.0], &[4.0]),
+        rgmin_status_t::RGMIN_SUCCESS
+    );
+    assert_eq!(wrote[0].to_bits(), 4.0f64.to_bits());
+    assert!(secant(&wrote, &[1.0], &[4.0]));
 }
 
 fn c_sr1(h: &mut [f64], s: &[f64], y: &[f64]) -> rgmin_status_t {
@@ -6404,23 +6461,26 @@ fn sr1_hessian_update_matches_the_hand_rank_one() {
     assert!(symmetric(&h));
 }
 
-/// `|d . s|` at most 1e-12, and `|d . s|` below `1e-8 |d| |s|`, each
-/// leave the buffer bit-identical. One ulp above the absolute floor
-/// is written.
+/// `|d . s|` at most the curvature floor, and `|d . s|` below the
+/// relative denominator factor, each leave the buffer bit-identical
+/// and name that product. One ulp above the absolute floor is written.
 #[test]
-fn sr1_hessian_update_skips_both_curvature_floors() {
+fn sr1_hessian_update_refuses_both_curvature_floors() {
     let axis = [1.0, 0.0];
     let mut h = [0.0, 0.0, 0.0, 7.5];
     let saved = h;
+    let refused = rgmin_status_t::RGMIN_HESSIAN_CURVATURE_REFUSED;
+    assert_eq!(c_sr1(&mut h, &axis, &[1e-12, 0.0]), refused);
     assert_eq!(
-        c_sr1(&mut h, &axis, &[1e-12, 0.0]),
-        rgmin_status_t::RGMIN_HESSIAN_UPDATE_SKIPPED
+        last_error_text(),
+        "rgmin_sr1_hessian_update: |d.s| <= curvature floor"
     );
     assert!(bits_eq(&h, &saved));
 
+    assert_eq!(c_sr1(&mut h, &axis, &[1e-10, 1.0]), refused);
     assert_eq!(
-        c_sr1(&mut h, &axis, &[1e-10, 1.0]),
-        rgmin_status_t::RGMIN_HESSIAN_UPDATE_SKIPPED
+        last_error_text(),
+        "rgmin_sr1_hessian_update: |d.s| < relative denominator floor"
     );
     assert!(bits_eq(&h, &saved));
 
@@ -6432,6 +6492,45 @@ fn sr1_hessian_update_skips_both_curvature_floors() {
         rgmin_status_t::RGMIN_SUCCESS
     );
     assert!(bits_eq(&h, &want), "c {h:?} hand {want:?}");
+}
+
+/// A correction that underflows stores the same bits and returns the
+/// skip. The rank-one pair in the hand test returns success. The two
+/// floor refusals are the other outcomes.
+#[test]
+fn sr1_hessian_update_splits_the_floor_from_the_same_bits() {
+    let mut same = [0.0, 0.0, 0.0, 5.0];
+    let saved = same;
+    assert_eq!(
+        unsafe { rgmin_sr1_hessian_update(-1, same.as_mut_ptr(), same.as_ptr(), same.as_ptr()) },
+        rgmin_status_t::RGMIN_INVALID_PARAMETER
+    );
+    let stale = last_error_text();
+    assert_eq!(
+        c_sr1(&mut same, &[1e154, 0.0], &[1e-165, 0.0]),
+        rgmin_status_t::RGMIN_HESSIAN_UPDATE_SKIPPED
+    );
+    assert!(bits_eq(&same, &saved));
+    assert_eq!(last_error_text(), stale);
+
+    let mut floor = [0.0, 0.0, 0.0, 7.5];
+    let kept = floor;
+    assert_eq!(
+        c_sr1(&mut floor, &[1.0, 0.0], &[1e-12, 0.0]),
+        rgmin_status_t::RGMIN_HESSIAN_CURVATURE_REFUSED
+    );
+    assert_eq!(
+        last_error_text(),
+        "rgmin_sr1_hessian_update: |d.s| <= curvature floor"
+    );
+    assert!(bits_eq(&floor, &kept));
+
+    let mut wrote = [1.0, 0.0, 0.0, 1.0];
+    assert_eq!(
+        c_sr1(&mut wrote, &[1.0, 0.0], &[4.0, 0.0]),
+        rgmin_status_t::RGMIN_SUCCESS
+    );
+    assert_eq!(wrote[0].to_bits(), 4.0f64.to_bits());
 }
 
 /// A step or gradient change that is not finite is the same skip.

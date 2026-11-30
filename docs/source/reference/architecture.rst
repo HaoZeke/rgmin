@@ -104,7 +104,7 @@ Objects
 ``rgmin_solver_create`` / ``rgmin_solver_step`` / ``rgmin_solver_free``
     The session half of the waist.
     Callbacks are arguments of each step, not stored on the handle.
-    ``include/rgmin.h`` sets ``abi_major`` 1, ``abi_minor`` 76 and
+    ``include/rgmin.h`` sets ``abi_major`` 1, ``abi_minor`` 77 and
     ``layout_revision`` 7.
     Minor 49 adds ``StopReason`` on the report, the opt-in unmet-stop
     error, and the backward-error polish. A zero iteration budget
@@ -142,13 +142,14 @@ Objects
     update of Nocedal and Wright equation 6.19, and
     ``RGMIN_HESSIAN_UPDATE_SKIPPED`` (8, the ``rgmin_status_t`` value after
     ``RGMIN_NOT_CONVERGED``). The matrix is row-major and updated in
-    place. A symmetric finite input gives a bit-symmetric output. The call
-    returns that status, and leaves the
-    buffer unchanged, when no stored bit changes: the product of the
-    step and the gradient change, or the absolute value of the step
-    transpose times the Hessian times the step, is at most 1e-12, or
-    the formula writes the same bits. A stored bit that changes returns
-    ``RGMIN_SUCCESS``. The curvature product is ``vecops::dot``. No struct
+    place. A symmetric finite input gives a bit-symmetric output. The
+    products are ``vecops::dot``. A stored bit that changes returns
+    ``RGMIN_SUCCESS``. From minor 77 the product of the step and the
+    gradient change at most ``RGMIN_HESSIAN_CURVATURE_FLOOR``, or the
+    absolute value of the step transpose times the Hessian times the
+    step at most that floor, returns
+    ``RGMIN_HESSIAN_CURVATURE_REFUSED`` and leaves the buffer unchanged.
+    Code 8 remains the formula that stores the same bits. No struct
     changes, so the layout revision stays 7.
     Minor 74 adds ``rgmin_solver_set_cg_probe``, the Sheppard, Terrell
     and Henkelman secant step for unconstrained nonlinear CG. The step
@@ -160,16 +161,15 @@ Objects
     No struct changes, so the layout revision stays 7.
     Minor 75 adds ``rgmin_sr1_hessian_update``, the dense SR1 Hessian
     update of Nocedal and Wright equation 6.24. The matrix is row-major
-    and updated in place. With ``d = y - B s`` the call returns
-    ``RGMIN_HESSIAN_UPDATE_SKIPPED`` and leaves the buffer unchanged when
-    the absolute value of ``d . s`` is at most 1e-12, when that absolute
-    value is below ``1e-8 |d| |s|``, when the step or the gradient change
-    is not finite, when ``d . s`` is not finite, or when the correction
-    writes the same bits. A stored bit that changes returns
-    ``RGMIN_SUCCESS``. The lengths are ``vecops::nrm2`` and the product is
-    the one ``sr1_hessian_update`` forms. The entry calls
-    ``sr1_hessian_update``. No struct changes, so the layout revision
-    stays 7.
+    and updated in place. With ``d = y - B s`` a stored bit that changes
+    returns ``RGMIN_SUCCESS``. The lengths are ``vecops::nrm2`` and the
+    product is the one ``sr1_hessian_update`` forms. From minor 77 the
+    absolute floor ``RGMIN_HESSIAN_CURVATURE_FLOOR`` and the relative
+    factor ``RGMIN_SR1_DENOMINATOR_SKIP`` return
+    ``RGMIN_HESSIAN_CURVATURE_REFUSED``. Code 8 remains a step, gradient
+    change, or denominator that is not finite, and a correction that
+    stores the same bits. The entry calls ``sr1_hessian_update``. No
+    struct changes, so the layout revision stays 7.
     Minor 76 adds ``rgmin_lbfgs_bb2_inverse_scale`` and
     ``rgmin_lbfgs_exclude_nonpositive_block``. The scale is ``(s·y)/(y·y)``
     when that quotient is finite and positive, and the caller's fallback
@@ -177,6 +177,15 @@ Objects
     index-order dot is finite and not positive. Both products are
     ``vecops::dot_ordered``.
     No struct changes, so the layout revision stays 7.
+    Minor 77 adds ``RGMIN_HESSIAN_CURVATURE_REFUSED`` (9, after
+    ``RGMIN_HESSIAN_UPDATE_SKIPPED``), ``RGMIN_HESSIAN_CURVATURE_FLOOR``,
+    and ``RGMIN_SR1_DENOMINATOR_SKIP``. A curvature-floor refusal from
+    the dense BFGS or SR1 update returns the new status, leaves the
+    buffer unchanged, and ``rgmin_last_error`` names the product. Code 8
+    stays the same-bits no-op. SR1 returns 8 without setting
+    ``rgmin_last_error`` when the update is non-finite. Before this minor
+    the floor refusal returned code 8. No struct changes, so the layout
+    revision stays 7.
     ``rgmin_abi_compatible`` checks the major version and the layout revision only.
 
 ``DistanceConstraints``

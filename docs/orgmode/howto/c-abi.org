@@ -223,7 +223,7 @@ entry. Its errors name the symbol the host called, in
 
 SCG takes the same one-shot shape.
 Conjugacy is a field on ~rgmin_scg_params_t~, not a different entry point.
-Stamp is 1.76.7 (~xts_abi_compatible~ still checks major and layout only).
+Stamp is 1.77.7 (~xts_abi_compatible~ still checks major and layout only).
 ~rgmin_lowest_eigenpair~ takes a typed ~rgmin_eigen_params_t~ (closed ~rgmin_eigen_kind_t~, no string).
 Unlinked kinds return ~RGMIN_UNAVAILABLE~.
 ~rgmin_lowest_eigenpairs~ is the block LOBPCG solver for the k lowest pairs (Knyazev 2001).
@@ -466,29 +466,41 @@ A null manifold matches the unprojected entries.
 
 ~rgmin_bfgs_hessian_update(n, hessian, step, gradient_change)~ applies
 Nocedal and Wright equation 6.19 to a symmetric Hessian approximation.
-~hessian~ is row-major ~n~ by ~n~ and is updated in place.
-~step~ and ~gradient_change~ each have length ~n~. A symmetric
-finite input gives a bit-symmetric output. The call returns
-~RGMIN_SUCCESS~ (0) when a stored bit changes. It returns
-~RGMIN_HESSIAN_UPDATE_SKIPPED~ (8) and leaves the buffer unchanged on
-either refusal, and when the formula writes the same bits. The product
-of ~gradient_change~ and ~step~ at most ~1e-12~ is refused, and a
-negative product is included in that refusal. The absolute value of
-~step~ transpose times the Hessian times ~step~ at most ~1e-12~ is
-the other refusal. A negative ~step~ transpose times the Hessian times
-~step~ whose absolute value is above ~1e-12~ is applied. The
-curvature product is ~vecops::dot~, the same product
-~bfgs_hessian_update~ uses. The status is the next ~rgmin_status_t~
-value after ~RGMIN_NOT_CONVERGED~. It returns
+~hessian~ is row-major ~n~ by ~n~ and is updated in place. ~step~ and
+~gradient_change~ each have length ~n~. A symmetric finite input
+gives a bit-symmetric output. The call returns ~RGMIN_SUCCESS~ (0)
+when a stored bit changes. It returns ~RGMIN_HESSIAN_CURVATURE_REFUSED~
+(9) and leaves the buffer unchanged when the product of
+~gradient_change~ and ~step~, or the absolute value of ~step~
+transpose times the Hessian times ~step~, is at most
+~RGMIN_HESSIAN_CURVATURE_FLOOR~. Both products are ~vecops::dot~, the
+same product ~bfgs_hessian_update~ uses. The first product is tested
+first. ~rgmin_last_error~ names that product: ~y.s <= curvature floor~
+or ~|s^T B s| <= curvature floor~. A negative product of
+~gradient_change~ and ~step~ is that refusal. A negative ~step~
+transpose times the Hessian times ~step~ whose absolute value is
+above the floor is applied. The call returns
+~RGMIN_HESSIAN_UPDATE_SKIPPED~ (8) and leaves the buffer unchanged
+when the formula writes the same bits. ~rgmin_last_error~ is not set
+on that skip, so a string stored by an earlier call is not the reason
+for the skip. Before ABI minor 77 the floor refusal returned code 8.
+Code 8 keeps its value and the same-bits no-op. Callers that treated
+code 8 as the floor refusal now read
+~RGMIN_HESSIAN_CURVATURE_REFUSED~. It returns
 ~RGMIN_INVALID_PARAMETER~ (1) when ~n~ is not positive or a pointer
 is null, and ~rgmin_last_error~ names that refusal. An ~n~ whose
 matrix does not fit returns ~RGMIN_INTERNAL_ERROR~, and
-~rgmin_last_error~ names that failure. The entry calls
-~bfgs_hessian_update_checked~, so there is one copy of the formula.
-Check ~rgmin_abi_stamp().abi_minor >= 73~ before calling it. No struct
-changes, so the layout revision stays 7. ~xts_bfgs_hessian_update~ is
-the alias, and ~XTS_HESSIAN_UPDATE_SKIPPED~ names the skip.
-~rgmin::Status::HessianUpdateSkipped~ is the C++ name.
+~rgmin_last_error~ names that failure. The entry and
+~bfgs_hessian_update~ share one formula. Check
+~rgmin_abi_stamp().abi_minor >= 77~ before reading the floor status.
+The update itself is ABI minor 73. No struct changes, so the layout
+revision stays 7.
+~xts_bfgs_hessian_update~ is the alias.
+~XTS_HESSIAN_UPDATE_SKIPPED~ names the skip, and
+~XTS_HESSIAN_CURVATURE_REFUSED~ and ~XTS_HESSIAN_CURVATURE_FLOOR~
+name the floor.
+~rgmin::Status::HessianUpdateSkipped~ and
+~rgmin::Status::HessianCurvatureRefused~ are the C++ names.
 
 ** Dense SR1 Hessian
 
@@ -498,21 +510,29 @@ Nocedal and Wright equation 6.24 to a Hessian approximation.
 ~gradient_change~ each have length ~n~. With ~d = y - B s~ the update
 adds the outer product of ~d~ with itself divided by ~d . s~. The
 call returns ~RGMIN_SUCCESS~ (0) when a stored bit changes. It
-returns ~RGMIN_HESSIAN_UPDATE_SKIPPED~ (8) and leaves the buffer
-unchanged when the absolute value of ~d . s~ is at most ~1e-12~, when
-that absolute value is below ~1e-8 |d| |s|~, when ~step~ or
-~gradient_change~ is not finite, when ~d . s~ is not finite, or when
-the correction writes the same bits. ~|d|~ and ~|s|~ are
-~vecops::nrm2~, the lengths ~sr1_hessian_update~ uses, and ~d . s~ is
-the product that function forms. It returns ~RGMIN_INVALID_PARAMETER~
+returns ~RGMIN_HESSIAN_CURVATURE_REFUSED~ (9) and leaves the buffer
+unchanged when the absolute value of ~d . s~ is at most
+~RGMIN_HESSIAN_CURVATURE_FLOOR~, or when that absolute value is below
+~RGMIN_SR1_DENOMINATOR_SKIP~ times ~|d|~ times ~|s|~. The absolute
+comparison is tested first. ~rgmin_last_error~ names the product:
+~|d.s| <= curvature floor~ or ~|d.s| < relative denominator floor~.
+~|d|~ and ~|s|~ are ~vecops::nrm2~, the lengths ~sr1_hessian_update~
+uses, and ~d . s~ is the product that function forms. It returns
+~RGMIN_HESSIAN_UPDATE_SKIPPED~ (8) and leaves the buffer unchanged
+when ~step~ or ~gradient_change~ is not finite, when ~d . s~ is not
+finite, or when the correction writes the same bits.
+~rgmin_last_error~ is not set on that skip. Before ABI minor 77 the
+floor refusals returned code 8. It returns ~RGMIN_INVALID_PARAMETER~
 (1) when ~n~ is not positive or a pointer is null, and
 ~rgmin_last_error~ names that refusal. An ~n~ whose matrix does not
 fit returns ~RGMIN_INTERNAL_ERROR~, and ~rgmin_last_error~ names that
 failure. The entry calls ~sr1_hessian_update~, so there is one copy
-of the formula. Check ~rgmin_abi_stamp().abi_minor >= 75~ before
-calling it. No struct changes, so the layout revision stays 7.
-~xts_sr1_hessian_update~ is the alias.
-~rgmin::Status::HessianUpdateSkipped~ is the C++ name of the skip.
+of the formula. Check ~rgmin_abi_stamp().abi_minor >= 77~ before
+reading the floor status. The update itself is ABI minor 75. No
+struct changes, so the layout revision stays 7.
+~xts_sr1_hessian_update~ is the alias, and
+~XTS_SR1_DENOMINATOR_SKIP~ names the relative factor.
+~rgmin::Status::HessianCurvatureRefused~ is the C++ name of the floor.
 
 ** C++
 

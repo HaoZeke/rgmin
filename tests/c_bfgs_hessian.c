@@ -1,7 +1,9 @@
 /* Dense BFGS Hessian update through the public header.
- * Row-major n by n, updated in place. RGMIN_HESSIAN_UPDATE_SKIPPED
- * leaves the buffer alone: the curvature product or |s^T H s| is at
- * most 1e-12, or the formula writes the same bits. */
+ * Row-major n by n, updated in place.
+ * RGMIN_HESSIAN_CURVATURE_REFUSED leaves the buffer alone when
+ * y.s or |s^T H s| is at most RGMIN_HESSIAN_CURVATURE_FLOOR.
+ * RGMIN_HESSIAN_UPDATE_SKIPPED leaves the buffer alone when the
+ * formula writes the same bits. */
 
 #include <math.h>
 #include <stdio.h>
@@ -15,7 +17,7 @@ static int skip_differs_from_every_status(void) {
     int others[] = {
         RGMIN_SUCCESS,           RGMIN_INVALID_PARAMETER, RGMIN_INTERNAL_ERROR,
         RGMIN_UNSUPPORTED_DEVICE, RGMIN_UNAVAILABLE,      RGMIN_CONSTRAINT_ERROR,
-        RGMIN_UNMET_STOP,        RGMIN_NOT_CONVERGED,
+        RGMIN_UNMET_STOP,        RGMIN_NOT_CONVERGED, RGMIN_HESSIAN_CURVATURE_REFUSED,
     };
     size_t n = sizeof others / sizeof others[0];
     size_t i;
@@ -28,7 +30,14 @@ static int skip_differs_from_every_status(void) {
     fprintf(stderr, "RGMIN_UNMET_STOP=%d\n", RGMIN_UNMET_STOP);
     fprintf(stderr, "RGMIN_NOT_CONVERGED=%d\n", RGMIN_NOT_CONVERGED);
     fprintf(stderr, "RGMIN_HESSIAN_UPDATE_SKIPPED=%d\n", skip);
+    fprintf(stderr, "RGMIN_HESSIAN_CURVATURE_REFUSED=%d\n", RGMIN_HESSIAN_CURVATURE_REFUSED);
     fprintf(stderr, "XTS_HESSIAN_UPDATE_SKIPPED=%d\n", XTS_HESSIAN_UPDATE_SKIPPED);
+    fprintf(stderr, "XTS_HESSIAN_CURVATURE_REFUSED=%d\n", XTS_HESSIAN_CURVATURE_REFUSED);
+    if (RGMIN_HESSIAN_CURVATURE_REFUSED != XTS_HESSIAN_CURVATURE_REFUSED ||
+        RGMIN_HESSIAN_CURVATURE_REFUSED == skip) {
+        fprintf(stderr, "floor status alias differs\n");
+        return 0;
+    }
     if (skip != XTS_HESSIAN_UPDATE_SKIPPED) {
         fprintf(stderr, "xts alias differs\n");
         return 0;
@@ -93,7 +102,7 @@ int main(void) {
     double s1[1] = {2.0};
     double y1[1] = {4.0};
 
-    if (RGMIN_ABI_VERSION_MINOR < 73) {
+    if (RGMIN_ABI_VERSION_MINOR < 77) {
         fprintf(stderr, "ABI minor %d\n", RGMIN_ABI_VERSION_MINOR);
         return 2;
     }
@@ -103,14 +112,19 @@ int main(void) {
     }
 
     memcpy(saved, id, sizeof saved);
-    if (rgmin_bfgs_hessian_update(2, id, axis, y_neg) != RGMIN_HESSIAN_UPDATE_SKIPPED ||
+    if (rgmin_bfgs_hessian_update(2, id, axis, y_neg) != RGMIN_HESSIAN_CURVATURE_REFUSED ||
+        strcmp(rgmin_last_error(), "rgmin_bfgs_hessian_update: y.s <= curvature floor") != 0 ||
         !same(id, saved, 4)) {
+        fprintf(stderr, "negative product rc message [%s]\n", rgmin_last_error());
         return 4;
     }
 
     memcpy(saved, zero, sizeof saved);
-    if (rgmin_bfgs_hessian_update(2, zero, axis, y_one) != RGMIN_HESSIAN_UPDATE_SKIPPED ||
+    if (rgmin_bfgs_hessian_update(2, zero, axis, y_one) != RGMIN_HESSIAN_CURVATURE_REFUSED ||
+        strcmp(rgmin_last_error(), "rgmin_bfgs_hessian_update: |s^T B s| <= curvature floor") !=
+            0 ||
         !same(zero, saved, 4)) {
+        fprintf(stderr, "step hessian step rc message [%s]\n", rgmin_last_error());
         return 5;
     }
 
@@ -180,7 +194,7 @@ int main(void) {
 
     /* Length-16 identity. The gradient change straddles the curvature
      * floor across the two dots, and the matrix must stay put. A pair
-     * that reproduces the same bits is the same skip. */
+     * that reproduces the same bits returns the same-bits skip (8). */
     {
         double eye[256];
         double want[256];
@@ -214,11 +228,55 @@ int main(void) {
         if (pair_rc == RGMIN_SUCCESS || !same(eye, want, 256)) {
             return 11;
         }
-        if (straddle_rc != RGMIN_HESSIAN_UPDATE_SKIPPED || pair_rc != RGMIN_HESSIAN_UPDATE_SKIPPED) {
+        if (straddle_rc != RGMIN_HESSIAN_CURVATURE_REFUSED ||
+            strcmp(rgmin_last_error(), "rgmin_bfgs_hessian_update: y.s <= curvature floor") != 0 ||
+            pair_rc != RGMIN_HESSIAN_UPDATE_SKIPPED) {
+            fprintf(stderr, "straddle message [%s]\n", rgmin_last_error());
             return 12;
         }
         if (!skip_differs_from_every_status()) {
             return 13;
+        }
+    }
+
+    /* s = 1, y = 1e-13, B = 1e-13 is the floor. s = 1, y = 2, B = 2
+     * stores the same bits. s = 1, y = 4, B = 1 stores 4. */
+    {
+        double floor_h = 1e-13;
+        double one = 1.0;
+        double tiny = 1e-13;
+        if (rgmin_bfgs_hessian_update(1, &floor_h, &one, &tiny) != RGMIN_HESSIAN_CURVATURE_REFUSED ||
+            strcmp(rgmin_last_error(), "rgmin_bfgs_hessian_update: y.s <= curvature floor") != 0 ||
+            floor_h != 1e-13) {
+            fprintf(stderr, "witness floor [%s] h=%g\n", rgmin_last_error(), floor_h);
+            return 20;
+        }
+        double stale_h = 2.0;
+        if (rgmin_bfgs_hessian_update(-1, &stale_h, &one, &tiny) != RGMIN_INVALID_PARAMETER) {
+            return 21;
+        }
+        char stale[128];
+        snprintf(stale, sizeof stale, "%s", rgmin_last_error());
+        double same_h = 2.0;
+        double two = 2.0;
+        if (rgmin_bfgs_hessian_update(1, &same_h, &one, &two) != RGMIN_HESSIAN_UPDATE_SKIPPED ||
+            same_h != 2.0 || strcmp(rgmin_last_error(), stale) != 0) {
+            fprintf(stderr, "witness same-bits [%s] h=%g\n", rgmin_last_error(), same_h);
+            return 22;
+        }
+        double wrote = 1.0;
+        double four = 4.0;
+        if (rgmin_bfgs_hessian_update(1, &wrote, &one, &four) != RGMIN_SUCCESS || wrote != 4.0) {
+            fprintf(stderr, "witness update h=%g\n", wrote);
+            return 23;
+        }
+        double at = RGMIN_HESSIAN_CURVATURE_FLOOR;
+        double eye_at[4] = {1.0, 0.0, 0.0, 1.0};
+        double y_at[2] = {at, 0.0};
+        if (rgmin_bfgs_hessian_update(2, eye_at, axis, y_at) != RGMIN_HESSIAN_CURVATURE_REFUSED ||
+            eye_at[0] != 1.0) {
+            fprintf(stderr, "header floor was accepted\n");
+            return 24;
         }
     }
     return 0;

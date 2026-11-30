@@ -6953,7 +6953,9 @@ impl Solver {
             let s = &*x - &old_x;
             let y = &grad - &old_g;
             match &mut self.inner {
-                Inner::Sr1 { h, .. } => sr1_hessian_update(h, &s, &y),
+                Inner::Sr1 { h, .. } => {
+                    let _ = sr1_hessian_update(h, &s, &y);
+                }
                 Inner::Sr2 { b, .. } => sr2_hessian_update(b, &s, &y),
                 _ => {}
             }

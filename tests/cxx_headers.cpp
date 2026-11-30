@@ -878,16 +878,27 @@ int hessian_skip_status() {
     int const others[] = {
         RGMIN_SUCCESS,           RGMIN_INVALID_PARAMETER, RGMIN_INTERNAL_ERROR,
         RGMIN_UNSUPPORTED_DEVICE, RGMIN_UNAVAILABLE,      RGMIN_CONSTRAINT_ERROR,
-        RGMIN_UNMET_STOP,        RGMIN_NOT_CONVERGED,
+        RGMIN_UNMET_STOP,        RGMIN_NOT_CONVERGED, RGMIN_HESSIAN_CURVATURE_REFUSED,
     };
+    int const refused = RGMIN_HESSIAN_CURVATURE_REFUSED;
     std::fprintf(stderr, "cxx RGMIN_HESSIAN_UPDATE_SKIPPED=%d\n", skip);
     std::fprintf(stderr, "cxx Status::HessianUpdateSkipped=%d\n",
                  static_cast<int>(rgmin::Status::HessianUpdateSkipped));
     std::fprintf(stderr, "cxx XTS_HESSIAN_UPDATE_SKIPPED=%d\n", XTS_HESSIAN_UPDATE_SKIPPED);
+    std::fprintf(stderr, "cxx RGMIN_HESSIAN_CURVATURE_REFUSED=%d\n", refused);
+    std::fprintf(stderr, "cxx Status::HessianCurvatureRefused=%d\n",
+                 static_cast<int>(rgmin::Status::HessianCurvatureRefused));
     if (skip != static_cast<int>(rgmin::Status::HessianUpdateSkipped) ||
         skip != XTS_HESSIAN_UPDATE_SKIPPED ||
         skip != static_cast<int>(xts::optimize::Status::HessianUpdateSkipped)) {
         std::fprintf(stderr, "cxx skip names disagree\n");
+        return 40;
+    }
+    if (refused != static_cast<int>(rgmin::Status::HessianCurvatureRefused) ||
+        refused != XTS_HESSIAN_CURVATURE_REFUSED ||
+        refused != static_cast<int>(xts::optimize::Status::HessianCurvatureRefused) ||
+        refused == skip) {
+        std::fprintf(stderr, "cxx floor names disagree\n");
         return 40;
     }
     for (int other : others) {
@@ -896,21 +907,24 @@ int hessian_skip_status() {
             return 40;
         }
     }
-    double h[4] = {1.0, 0.0, 0.0, 1.0};
-    double const s[2] = {1.0, 0.0};
-    double const y[2] = {-1.0, 0.2};
-    rgmin_status_t const rc = rgmin_bfgs_hessian_update(2, h, s, y);
+    double h[1] = {2.0};
+    double const s[1] = {1.0};
+    double const y[1] = {2.0};
+    rgmin_status_t const rc = rgmin_bfgs_hessian_update(1, h, s, y);
     std::fprintf(stderr, "cxx skip call rc=%d\n", static_cast<int>(rc));
-    if (rc != RGMIN_HESSIAN_UPDATE_SKIPPED || static_cast<int>(rc) != skip) {
+    if (rc != RGMIN_HESSIAN_UPDATE_SKIPPED || static_cast<int>(rc) != skip || h[0] != 2.0) {
         std::fprintf(stderr, "cxx skip call status %d want %d\n", static_cast<int>(rc), skip);
         return 40;
     }
-    double const kept[4] = {1.0, 0.0, 0.0, 1.0};
-    for (int i = 0; i < 4; ++i) {
-        if (h[i] != kept[i]) {
-            std::fprintf(stderr, "cxx skip call changed the buffer\n");
-            return 40;
-        }
+    double floor_h[1] = {1e-13};
+    double const tiny[1] = {1e-13};
+    rgmin_status_t const floor_rc = rgmin_bfgs_hessian_update(1, floor_h, s, tiny);
+    if (floor_rc != RGMIN_HESSIAN_CURVATURE_REFUSED || floor_h[0] != 1e-13 ||
+        std::strcmp(rgmin_last_error(), "rgmin_bfgs_hessian_update: y.s <= curvature floor") !=
+            0) {
+        std::fprintf(stderr, "cxx floor call status %d [%s]\n", static_cast<int>(floor_rc),
+                     rgmin_last_error());
+        return 40;
     }
     return 0;
 }
@@ -1106,14 +1120,18 @@ int sr1_hessian_update_rank_one() {
     double const axis[2] = {1.0, 0.0};
     double const floor_y[2] = {1e-12, 0.0};
     double const rel_y[2] = {1e-10, 1.0};
-    if (rgmin_sr1_hessian_update(2, kept, axis, floor_y) != RGMIN_HESSIAN_UPDATE_SKIPPED ||
+    if (rgmin_sr1_hessian_update(2, kept, axis, floor_y) != RGMIN_HESSIAN_CURVATURE_REFUSED ||
+        std::strcmp(rgmin_last_error(), "rgmin_sr1_hessian_update: |d.s| <= curvature floor") !=
+            0 ||
         std::memcmp(kept, saved, sizeof saved) != 0) {
-        std::fprintf(stderr, "cxx sr1 absolute floor\n");
+        std::fprintf(stderr, "cxx sr1 absolute floor [%s]\n", rgmin_last_error());
         return 81;
     }
-    if (rgmin_sr1_hessian_update(2, kept, axis, rel_y) != RGMIN_HESSIAN_UPDATE_SKIPPED ||
+    if (rgmin_sr1_hessian_update(2, kept, axis, rel_y) != RGMIN_HESSIAN_CURVATURE_REFUSED ||
+        std::strcmp(rgmin_last_error(),
+                    "rgmin_sr1_hessian_update: |d.s| < relative denominator floor") != 0 ||
         std::memcmp(kept, saved, sizeof saved) != 0) {
-        std::fprintf(stderr, "cxx sr1 relative floor\n");
+        std::fprintf(stderr, "cxx sr1 relative floor [%s]\n", rgmin_last_error());
         return 81;
     }
     if (rgmin_sr1_hessian_update(0, kept, axis, rel_y) != RGMIN_INVALID_PARAMETER ||

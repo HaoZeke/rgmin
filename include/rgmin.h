@@ -73,8 +73,16 @@ typedef enum rgmin_status_t {
      *  ABI minor 55. */
     RGMIN_NOT_CONVERGED = 7,
     /** Dense Hessian update left every stored bit unchanged.
-     *  ABI minor 73. SR1 returns the same code. */
-    RGMIN_HESSIAN_UPDATE_SKIPPED = 8
+     *  The formula stored the same bits, or an SR1 step, gradient
+     *  change, or denominator was not finite. A curvature-floor
+     *  refusal is \ref RGMIN_HESSIAN_CURVATURE_REFUSED.
+     *  ABI minor 73. Before ABI minor 77 this code also reported
+     *  the floor. */
+    RGMIN_HESSIAN_UPDATE_SKIPPED = 8,
+    /** Curvature floor refused a dense Hessian update. The buffer
+     *  is unchanged and \ref rgmin_last_error names the product.
+     *  ABI minor 77. */
+    RGMIN_HESSIAN_CURVATURE_REFUSED = 9
 } rgmin_status_t;
 
 /** Compatibility identity for this C ABI. */
@@ -85,7 +93,7 @@ typedef struct rgmin_abi_stamp_t {
 } rgmin_abi_stamp_t;
 
 #define RGMIN_ABI_VERSION_MAJOR 1
-#define RGMIN_ABI_VERSION_MINOR 76
+#define RGMIN_ABI_VERSION_MINOR 77
 /* 37 linesearch, 38 lbfgs_direction, 39 rgmin_lowest_eigenpairs.
  * 40 is the 0.6.0 union with the 0.5.2 C surface.
  * 41 rgmin_manifold_handle_t, 42 rgmin_lowest_eigenpairs_ex,
@@ -141,7 +149,16 @@ typedef struct rgmin_abi_stamp_t {
  *    when that quotient is finite and positive, and the caller's fallback
  *    otherwise. The block helper zeros one s and y span whose index-order
  *    dot is finite and not positive. No struct changes, so the layout
- *    revision stays 7. */
+ *    revision stays 7.
+ * 77 RGMIN_HESSIAN_CURVATURE_REFUSED (9, after
+ *    RGMIN_HESSIAN_UPDATE_SKIPPED), RGMIN_HESSIAN_CURVATURE_FLOOR, and
+ *    RGMIN_SR1_DENOMINATOR_SKIP. A curvature-floor refusal from
+ *    rgmin_bfgs_hessian_update or rgmin_sr1_hessian_update returns
+ *    the new status and rgmin_last_error names the product. Code 8
+ *    stays the no-op in which the formula stores the same bits, and
+ *    the SR1 no-op for a step, gradient change, or denominator that
+ *    is not finite. Before this minor the floor refusal returned
+ *    code 8. No struct changes, so the layout revision stays 7. */
 #define RGMIN_ABI_LAYOUT_REVISION 7
 /* Layout revision 7. rgmin_control_t is maxiter, gtol, istep, memory,
  * maxmove, noise_eps, noise_c, require_convergence, noise_eps_f.
@@ -2009,23 +2026,54 @@ rgmin_status_t rgmin_lowest_eigenpairs_projected(
     DLManagedTensorVersioned *values_out, const rgmin_eigen_params_t *params,
     const rgmin_eigen_options_t *options, rgmin_eigenpair_ex_t *pairs_out, size_t k);
 
+/** Absolute floor for a dense Hessian curvature product.
+ *  \c rgmin_bfgs_hessian_update compares \c vecops::dot of
+ *  \a gradient_change and \a step, and the absolute value of
+ *  \c vecops::dot of \a step and \a hessian times \a step, with this
+ *  value. \c rgmin_sr1_hessian_update compares the absolute value of
+ *  the product \c d . s that \c sr1_hessian_update forms with this
+ *  value. A product at most this value is
+ *  \ref RGMIN_HESSIAN_CURVATURE_REFUSED. ABI minor 77. */
+#define RGMIN_HESSIAN_CURVATURE_FLOOR 1e-12
+
+/** Relative factor on the SR1 denominator.
+ *  \c rgmin_sr1_hessian_update refuses the pair when the absolute
+ *  value of \c d . s is below this factor times \c vecops::nrm2 of
+ *  \c d times \c vecops::nrm2 of \a step. \c d is \a gradient_change
+ *  minus \a hessian times \a step. The product \c d . s is the one
+ *  \c sr1_hessian_update forms. ABI minor 77. */
+#define RGMIN_SR1_DENOMINATOR_SKIP 1e-8
+
 /** Dense BFGS update of a symmetric Hessian (Nocedal and Wright 6.19).
  *  \a hessian is row-major \a n by \a n and is updated in place.
  *  \a step and \a gradient_change each have length \a n. A symmetric
  *  finite input gives a bit-symmetric output.
  *  Returns \c RGMIN_SUCCESS when a stored bit changes. Returns
- *  \c RGMIN_HESSIAN_UPDATE_SKIPPED, and leaves the buffer unchanged,
- *  when the product of \a gradient_change and \a step, or the absolute
- *  value of \a step transpose times \a hessian times \a step, is at
- *  most 1e-12, and when the formula writes the same bits. A negative
- *  product is that skip. A negative \a step transpose times \a hessian
- *  times \a step whose absolute value is above 1e-12 is applied. The
- *  curvature product is the same one \c bfgs_hessian_update uses.
+ *  \c RGMIN_HESSIAN_CURVATURE_REFUSED, leaves the buffer unchanged,
+ *  and sets \c rgmin_last_error, when the product of
+ *  \a gradient_change and \a step is at most
+ *  \ref RGMIN_HESSIAN_CURVATURE_FLOOR, or when the absolute value of
+ *  \a step transpose times \a hessian times \a step is at most that
+ *  floor. The first product is tested first, and the error names
+ *  that product when both are at most the floor. A negative product
+ *  of \a gradient_change and \a step is that refusal. A negative
+ *  \a step transpose times \a hessian times \a step whose absolute
+ *  value is above the floor is applied. Both products are
+ *  \c vecops::dot, the same product \c bfgs_hessian_update uses.
+ *  The entry and \c bfgs_hessian_update share that one formula.
+ *  Returns \c RGMIN_HESSIAN_UPDATE_SKIPPED, and leaves the buffer
+ *  unchanged, when the formula writes the same bits.
+ *  \c rgmin_last_error is not set on that skip. Before ABI minor 77
+ *  the floor refusal returned \c RGMIN_HESSIAN_UPDATE_SKIPPED. Code 8
+ *  keeps that name and the same-bits no-op. Callers that treated
+ *  code 8 as the floor refusal now read
+ *  \c RGMIN_HESSIAN_CURVATURE_REFUSED.
  *  Returns \c RGMIN_INVALID_PARAMETER when \a n is not positive or a
  *  pointer is NULL. \c rgmin_last_error names that refusal. An \a n
  *  whose matrix does not fit returns \c RGMIN_INTERNAL_ERROR, and
  *  \c rgmin_last_error names that failure.
- *  ABI minor 73. */
+ *  ABI minor 73. The floor status and \ref RGMIN_HESSIAN_CURVATURE_FLOOR
+ *  are ABI minor 77. */
 rgmin_status_t rgmin_bfgs_hessian_update(int64_t n, double *hessian, const double *step,
                                          const double *gradient_change);
 
@@ -2036,19 +2084,28 @@ rgmin_status_t rgmin_bfgs_hessian_update(int64_t n, double *hessian, const doubl
  *  \a step, the update adds the outer product of \a d with itself
  *  divided by the product of \a d and \a step.
  *  Returns \c RGMIN_SUCCESS when a stored bit changes. Returns
- *  \c RGMIN_HESSIAN_UPDATE_SKIPPED, and leaves the buffer unchanged,
- *  when the absolute value of that product is at most 1e-12, when
- *  that absolute value is below 1e-8 times the Euclidean length of
- *  \a d times the Euclidean length of \a step, when \a step or
- *  \a gradient_change is not finite, when the product is not finite,
- *  or when the correction writes the same bits. The lengths are the
- *  ones \c sr1_hessian_update uses, and the product is the one that
- *  function forms.
+ *  \c RGMIN_HESSIAN_CURVATURE_REFUSED, leaves the buffer unchanged,
+ *  and sets \c rgmin_last_error, when the absolute value of that
+ *  product is at most \ref RGMIN_HESSIAN_CURVATURE_FLOOR, or when
+ *  that absolute value is below \ref RGMIN_SR1_DENOMINATOR_SKIP
+ *  times the Euclidean length of \a d times the Euclidean length of
+ *  \a step. The absolute comparison is tested first, and the error
+ *  names the product against the floor it hit. The lengths are
+ *  \c vecops::nrm2, the ones \c sr1_hessian_update uses, and the
+ *  product is the one that function forms. The entry calls
+ *  \c sr1_hessian_update, so there is one copy of the formula.
+ *  Returns \c RGMIN_HESSIAN_UPDATE_SKIPPED, and leaves the buffer
+ *  unchanged, when \a step or \a gradient_change is not finite, when
+ *  the product is not finite, or when the correction writes the same
+ *  bits. \c rgmin_last_error is not set on that skip. Before ABI
+ *  minor 77 the floor refusals returned
+ *  \c RGMIN_HESSIAN_UPDATE_SKIPPED.
  *  Returns \c RGMIN_INVALID_PARAMETER when \a n is not positive or a
  *  pointer is NULL. \c rgmin_last_error names that refusal. An \a n
  *  whose matrix does not fit returns \c RGMIN_INTERNAL_ERROR, and
  *  \c rgmin_last_error names that failure.
- *  ABI minor 75. */
+ *  ABI minor 75. The floor status and the two floor constants are
+ *  ABI minor 77. */
 rgmin_status_t rgmin_sr1_hessian_update(int64_t n, double *hessian, const double *step,
                                         const double *gradient_change);
 /** @} */
