@@ -2,9 +2,11 @@
 #define RGMIN_H
 
 /* Crate version. cargo cinstall ships this header. */
+/* [[[cog import rgmin_version as v; cog.outl(f'#define RGMIN_H_MAJOR {v.MAJOR}'); cog.outl(f'#define RGMIN_H_MINOR {v.MINOR}'); cog.outl(f'#define RGMIN_H_PATCH {v.PATCH}')]]] */
 #define RGMIN_H_MAJOR 0
 #define RGMIN_H_MINOR 10
 #define RGMIN_H_PATCH 0
+/* [[[end]]] */
 
 #ifdef __cplusplus
 extern "C" {
