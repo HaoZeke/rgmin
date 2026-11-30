@@ -466,29 +466,28 @@ A null manifold matches the unprojected entries.
 
 ~rgmin_bfgs_hessian_update(n, hessian, step, gradient_change)~ applies
 Nocedal and Wright equation 6.19 to a symmetric Hessian approximation.
-~hessian~ is row-major ~n~ by ~n~ and is updated in place. ~step~ and
-~gradient_change~ each have length ~n~. A symmetric finite input
-gives a bit-symmetric output. The call returns ~RGMIN_SUCCESS~ (0)
-when a stored bit changes. It returns ~RGMIN_HESSIAN_UPDATE_SKIPPED~
-(8) and leaves the
-buffer unchanged on either refusal, and when the formula writes the
-same bits. The product of ~gradient_change~ and ~step~ at most
-~1e-12~ is refused, and a negative product is included in that
-refusal. The absolute value of ~step~ transpose times the Hessian
-times ~step~ at most ~1e-12~ is the other refusal. A negative ~step~
-transpose times the Hessian times ~step~ whose absolute value is
-above ~1e-12~ is applied. The curvature product is ~vecops::dot~, the
-same product ~bfgs_hessian_update~ uses. The status is the next
-~rgmin_status_t~ value after ~RGMIN_NOT_CONVERGED~. It returns
+~hessian~ is row-major ~n~ by ~n~ and is updated in place.
+~step~ and ~gradient_change~ each have length ~n~. A symmetric
+finite input gives a bit-symmetric output. The call returns
+~RGMIN_SUCCESS~ (0) when a stored bit changes. It returns
+~RGMIN_HESSIAN_UPDATE_SKIPPED~ (8) and leaves the buffer unchanged on
+either refusal, and when the formula writes the same bits. The product
+of ~gradient_change~ and ~step~ at most ~1e-12~ is refused, and a
+negative product is included in that refusal. The absolute value of
+~step~ transpose times the Hessian times ~step~ at most ~1e-12~ is
+the other refusal. A negative ~step~ transpose times the Hessian times
+~step~ whose absolute value is above ~1e-12~ is applied. The
+curvature product is ~vecops::dot~, the same product
+~bfgs_hessian_update~ uses. The status is the next ~rgmin_status_t~
+value after ~RGMIN_NOT_CONVERGED~. It returns
 ~RGMIN_INVALID_PARAMETER~ (1) when ~n~ is not positive or a pointer
 is null, and ~rgmin_last_error~ names that refusal. An ~n~ whose
 matrix does not fit returns ~RGMIN_INTERNAL_ERROR~, and
 ~rgmin_last_error~ names that failure. The entry calls
-~bfgs_hessian_update~, so there is one copy of the formula. Check
-~rgmin_abi_stamp().abi_minor >= 73~ before calling it. No struct
-changes, so the layout revision stays 7.
-~xts_bfgs_hessian_update~ is the alias, and
-~XTS_HESSIAN_UPDATE_SKIPPED~ names the skip.
+~bfgs_hessian_update_checked~, so there is one copy of the formula.
+Check ~rgmin_abi_stamp().abi_minor >= 73~ before calling it. No struct
+changes, so the layout revision stays 7. ~xts_bfgs_hessian_update~ is
+the alias, and ~XTS_HESSIAN_UPDATE_SKIPPED~ names the skip.
 ~rgmin::Status::HessianUpdateSkipped~ is the C++ name.
 
 ** Dense SR1 Hessian

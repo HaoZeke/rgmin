@@ -9,7 +9,7 @@ use dlpk::sys::{DLDeviceType, DLManagedTensorVersioned};
 use eindir_core::ffi::eindir_core_abi_stamp;
 use eindir_core::ffi::{eindir_objective_t, eindir_status_t};
 use ndarray::{Array1, Array2};
-use rgmin::bfgs_hessian_update;
+use rgmin::bfgs_hessian_update_checked;
 use rgmin::ffi::{
     rgmin_abi_compatible, rgmin_abi_stamp, rgmin_accept_t, rgmin_backward_error_floor,
     rgmin_bfgs_hessian_update, rgmin_conjugacy_t, rgmin_control_default, rgmin_control_t,
@@ -6080,7 +6080,7 @@ fn c_bfgs(h: &mut [f64], s: &[f64], y: &[f64]) -> rgmin_status_t {
 fn rust_bfgs(h: &[f64], s: &[f64], y: &[f64]) -> Vec<f64> {
     let n = s.len();
     let mut matrix = Array2::from_shape_vec((n, n), h.to_vec()).unwrap();
-    bfgs_hessian_update(
+    bfgs_hessian_update_checked(
         &mut matrix,
         &Array1::from_vec(s.to_vec()),
         &Array1::from_vec(y.to_vec()),
@@ -6113,7 +6113,7 @@ fn symmetric(h: &[f64]) -> bool {
     (0..n).all(|i| (0..n).all(|j| h[i * n + j].to_bits() == h[j * n + i].to_bits()))
 }
 
-/// The C update matches `bfgs_hessian_update` bit for bit, keeps a
+/// The C update matches `bfgs_hessian_update_checked` bit for bit, keeps a
 /// symmetric matrix symmetric, and meets the secant equation `H s = y`.
 #[test]
 fn bfgs_hessian_update_matches_the_rust_update_and_the_secant() {
