@@ -6,6 +6,85 @@ Changelog
 Unreleased
 ~~~~~~~~~~
 
+0.9.1 (2026-11-29)
+~~~~~~~~~~~~~~~~~~
+
+The notes match the 0.9.1 section of ``CHANGELOG.md``.
+
+Added
+^^^^^
+
+- C: ``rgmin_bfgs_hessian_update`` applies the dense BFGS Hessian update
+  (Nocedal and Wright, equation 6.19) in place to a row-major ``n`` by
+  ``n`` matrix. A symmetric finite input gives a bit-symmetric output. It returns
+  ``RGMIN_SUCCESS`` (0) when a stored bit changes,
+  ``RGMIN_HESSIAN_UPDATE_SKIPPED`` (8, the ``rgmin_status_t`` value after
+  ``RGMIN_NOT_CONVERGED``) when the product of the gradient change and the
+  step is at most ``1e-12`` (a negative product included), or the absolute
+  value of ``s`` transpose ``H`` ``s`` is at most ``1e-12``, or the formula
+  writes the same bits (the buffer is unchanged). A negative ``s``
+  transpose ``H`` ``s`` whose absolute value is above ``1e-12`` is applied.
+  It returns ``RGMIN_INVALID_PARAMETER`` (1) when ``n`` is not positive or a
+  pointer is null, and ``rgmin_last_error`` names that refusal. The
+  curvature product is ``vecops::dot``. The entry calls
+  ``bfgs_hessian_update``. ``xts.h`` aliases the entry and the skip status.
+  ABI minor 73. No struct changes, so the layout revision stays 7.
+
+- C: ``rgmin_sr1_hessian_update`` applies the dense SR1 Hessian update
+  (Nocedal and Wright, equation 6.24) in place to a row-major ``n`` by
+  ``n`` matrix. With ``d ~ y - B s`` it adds the outer product of ``d= with itself divided by ~d . s``. It returns ``RGMIN_SUCCESS`` (0) when a
+  stored bit changes, and ``RGMIN_HESSIAN_UPDATE_SKIPPED`` (8) when the
+  absolute value of ``d . s`` is at most ``1e-12``, or that absolute value
+  is below ``1e-8 |d| |s|``, or the step or the gradient change is not
+  finite, or ``d . s`` is not finite, or the correction writes the same
+  bits (the buffer is unchanged). It returns ``RGMIN_INVALID_PARAMETER``
+  (1) when ``n`` is not positive or a pointer is null, and
+  ``rgmin_last_error`` names that refusal. An ``n`` whose matrix does not
+  fit returns ``RGMIN_INTERNAL_ERROR``. The lengths are ``vecops::nrm2``
+  and the product is the one ``sr1_hessian_update`` forms. The entry
+  calls ``sr1_hessian_update``. ``xts.h`` aliases the entry. ABI minor 75.
+  No struct changes, so the layout revision stays 7.
+
+- L-BFGS hosts can take the Barzilai-Borwein BB2 inverse-Hessian scale
+  and drop one curvature span. ``lbfgs_bb2_inverse_scale`` returns
+  ``(s·y)/(y·y)`` when that quotient is finite and positive, and the
+  caller's fallback otherwise. ``lbfgs_exclude_nonpositive_block`` zeros
+  the ``s`` and ``y`` span whose index-order dot is finite and not positive.
+  Both products are ``vecops::dot_ordered``. C:
+  ``rgmin_lbfgs_bb2_inverse_scale`` and
+  ``rgmin_lbfgs_exclude_nonpositive_block``, with the ``xts_lbfgs_*``
+  aliases and the C++ wrappers. Pass the scale to ``lbfgs_direction`` as
+  ``LbfgsH0::Scale``. ABI minor 76. No struct changes, so the layout
+  revision stays 7.
+
+- Session nonlinear CG can take an opt-in secant step.
+  ``Solver::set_cg_probe`` with a positive finite length spends one extra
+  gradient along the unit search direction and steps by the
+  one-dimensional Newton length (Sheppard, Terrell, and Henkelman,
+  J. Chem. Phys. 128, 134106 (2008), `https://doi.org/10.1063/1.2841941 <https://doi.org/10.1063/1.2841941>`_).
+  The unit direction has length 1 in the manifold metric. On a curved
+  session the direction and the probe are projected onto the tangent
+  space, both gradients are the Riemannian gradients, and each slope is
+  the metric inner product of that gradient with the retraction
+  velocity. Sphere and Stiefel use the induced Euclidean metric. After
+  an accepted step the next direction is built from the preconditioned
+  Riemannian gradient. A positive-curvature step is still clipped by the session
+  caps. For f ~ x\ :sup:`2`\/2 at x ~ 1 and probe 1e-6 the Newton length is 1,
+  the default per-atom cap 0.2 leaves x at 0.8, and clearing both caps
+  leaves x at 0. Curvature that is not positive and finite uses a
+  positive finite per-atom cap as the coefficient of the unit direction,
+  then the Euclidean cap, then ``istep`` times the Euclidean length of the
+  direction, and the direction norm when that length is not positive and
+  finite. On a flat kind that coefficient is the Euclidean length of the
+  whole step, not the largest-atom scaling of the trial clip. The
+  stored direction is unscaled. A refused trial or an uphill direction
+  restarts from steepest descent. Zero clears the probe. A
+  negative, NaN, or infinite length is rejected and leaves any installed
+  probe in place. Leaving the probe unset keeps the line search.
+  ``rgmin_solver_set_cg_probe``, the C++ ``cg_probe``
+  option, and the Python ``cg_probe`` keyword set the same length. ABI
+  minor 74. No struct changes, so the layout revision stays 7.
+
 0.9.0 (2026-11-28)
 ~~~~~~~~~~~~~~~~~~
 
