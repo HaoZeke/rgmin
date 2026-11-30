@@ -20,7 +20,7 @@ Sufficient decrease (Armijo) demands phi(a) <= phi(0) + c1 a phi'(0)
 with 0 < c1 < 1: the step must capture at least a ``c1`` fraction of the
 decrease the initial slope promised. Because phi'(0) < 0 and a > 0,
 the right-hand side sits strictly below phi(0), so an accepted point is
-a real improvement, not a rounding story. That one-line consequence is
+a strict improvement over phi(0). That one-line consequence is
 the Lean theorem ``Rgmin.armijo_strict`` in
 `proofs/lean/Rgmin/Zoom.lean <https://github.com/OmniPotentRPC/rgmin/blob/develop/proofs/lean/Rgmin/Zoom.lean>`_.
 
@@ -31,7 +31,7 @@ Wright's algorithms 3.5 and 3.6 (the bracket and the zoom) find a point
 satisfying both.
 
 Near a minimum the decrease test can fail on rounding alone. ``Lbfgs::approx_wolfe``,
-zero by default, is a fraction of abs(f) at the start of a strong Wolfe search.
+zero by default, sets the band width relative to abs(f) at the start of a strong Wolfe search.
 A positive value accepts a trial inside that band when the strong curvature
 test holds (Hager and Zhang 2005, stop T2) and places a trial inside the band
 that fails the curvature test by the sign of its slope. The eOn cap does not

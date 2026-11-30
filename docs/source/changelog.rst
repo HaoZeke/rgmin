@@ -124,14 +124,14 @@ Added
   The entry takes a fused value-and-gradient callback, a Hessian action and an optional preconditioner inverse (null is the identity), one ``user`` pointer for all three, and returns the status of the first callback that fails.
   ``xts.h`` aliases them as ``xts_vec_precond_fn`` and ``xts_minimize_hvp_precond``.
 
-- Added ``rgmin::aaa``, the AAA rational fit of Nakatsukasa, Sète and Trefethen (SIAM J. Sci. Comput. 40 (2018) A1494–A1522), with ``aaa``, ``AaaParams``, ``Barycentric``, ``Pole`` and ``chebyshev_pade_poles``, and ``Error::Aaa`` for its refusals.
+- Added ``rgmin::aaa``, the AAA rational fit of Nakatsukasa, Sète and Trefethen (SIAM J. Sci. Comput. 40 (2018) A1494-A1522), with ``aaa``, ``AaaParams``, ``Barycentric``, ``Pole`` and ``chebyshev_pade_poles``, and ``Error::Aaa`` for its refusals.
   ``AaaParams`` defaults to the paper's relative tolerance ``1e-13`` and 100 support points, and the support never takes every sample. The fit runs on samples mapped to ``[-1, 1]`` and values scaled by a power of two, so it is the same for data at ``1e-200`` and ``1e200``. The weights come from a Householder ``R`` factor and one-sided Jacobi with an ``n EPSILON`` relative stop and a sweep budget that is refused when exceeded.
   Numerical Froissart doublets, poles with a residue below ``cleanup_tol · max|f|`` times the sample half-width, are removed with their nearest support point before the weights are solved again. A zero weight is removed the same way, so every returned weight is nonzero. ``Barycentric::poles`` returns every pole and ``Barycentric::poles_near_interval`` the real and complex poles within one interval width of the samples, with residues.
 
 - Added standard-form Bunch-Kaufman symmetric indefinite ``LDL^T`` factorization (``BunchKaufman``, ``LdlError``), explicit-constant backward-error and pivot-growth bounds (``LdlInertiaBound``, ``ldl_inertia_with_backward_bound``), and two-shift Loewner-sandwich inertia certification (``certify_shifted_ldlt_inertia``, ``ShiftedLdlCertificate``, ``ShiftedLdlRefusal``).
 
 - Added unrestarted matrix-free GMRES with right preconditioning: ``gmres_right`` for one right-hand side and ``gmres_right_block`` for several independent ones whose Arnoldi directions share one batched operator call per iteration. Operators and preconditioners are fallible, every iteration streams to a ``KrylovObserver``, and every reported residual is the true ``‖b - A x‖`` in the original system rather than the Givens estimate. Both solvers start at the zero vector. The initial relative residual is 1, so a tolerance of 1 or more returns that vector as ``Converged`` with no operator or preconditioner application.
-  Refusals are typed (``KrylovRefusal``) and carry the full ``KrylovRecord`` collected before them. A zero Arnoldi subdiagonal with a nonzero rotated diagonal is an invariant subspace, not a refusal: the run returns ``Converged`` when the true residual meets the tolerance and ``Stagnated`` otherwise. When the rotated diagonal vanishes as well, the projected system is singular and is refused as ``SingularProjectedSystem``; that refusal, like a non-finite rotation refused as ``NonFinite``, ends its record with an iteration that carries the true residual of the unchanged iterate. A non-finite value anywhere in the solve, including a NaN residual or a residual target ``rtol ‖b‖`` that overflows, is refused as ``NonFinite`` before it can report ``Converged``, and the block solver refuses exactly what the scalar solver refuses.
+  Refusals are typed (``KrylovRefusal``) and carry the full ``KrylovRecord`` collected before them. A zero Arnoldi subdiagonal with a nonzero rotated diagonal marks an invariant subspace, and the run returns ``Converged`` when the true residual meets the tolerance and ``Stagnated`` otherwise. When the rotated diagonal vanishes as well, the projected system is singular and is refused as ``SingularProjectedSystem``; that refusal, like a non-finite rotation refused as ``NonFinite``, ends its record with an iteration that carries the true residual of the unchanged iterate. A non-finite value anywhere in the solve, including a NaN residual or a residual target ``rtol ‖b‖`` that overflows, is refused as ``NonFinite`` before it can report ``Converged``, and the block solver refuses exactly what the scalar solver refuses.
   The error types implement ``Display`` and ``std::error::Error``, and ``GmresOptions``, ``KrylovIteration``, ``KrylovRecord`` and ``GmresRun`` are non-exhaustive with ``Default`` and ``with_*`` setters.
   The restarted flexible ``fgmres``, its ``Fgmres`` options and report types, and ``EisenstatWalker`` are unchanged.
 
@@ -410,7 +410,7 @@ Added
 
 - Added a sixth-order Magnus propagator with an embedded fourth-order estimate and Padé matrix exponential.
 
-- Added the ``inverse_laplace`` module: fixed-Talbot and Weeks (Möbius–Laguerre) complex-contour inverse Laplace kernels, orthonormal Laguerre series evaluation, and complex dense Gaussian elimination with an inverse infinity norm. Contour results are typed estimates, never certified bars. ``TalbotConfig`` and ``WeeksConfig`` are ``non_exhaustive``, start from ``Default``, and take chainable ``with_*`` setters. ``TalbotConfig::sigma`` shifts the Talbot contour, and the optional ``singularity_re_max`` and ``singularity_im_max`` bounds make ``talbot_invert`` refuse with ``ContourMissesSingularity`` when the contour cannot enclose them. ``weeks_invert`` samples off both DFT grids and refuses a Laguerre mode that aliases onto them with ``AliasedLaguerreModes``, and ``WeeksConfig::laguerre_degree`` must be a multiple of 4. A disk majorant whose singularity lies inside the disk is refused, an observed dyadic Laguerre block that fails the finite-resolution ``n^{-3/2}`` model is refused, and collapsed or non-finite Talbot nodes, underflowed Laguerre seeds, and non-finite inputs are refused with typed errors.
+- Added the ``inverse_laplace`` module: fixed-Talbot and Weeks (Möbius-Laguerre) complex-contour inverse Laplace kernels, orthonormal Laguerre series evaluation, and complex dense Gaussian elimination with an inverse infinity norm. Contour results are typed estimates, never certified bars. ``TalbotConfig`` and ``WeeksConfig`` are ``non_exhaustive``, start from ``Default``, and take chainable ``with_*`` setters. ``TalbotConfig::sigma`` shifts the Talbot contour, and the optional ``singularity_re_max`` and ``singularity_im_max`` bounds make ``talbot_invert`` refuse with ``ContourMissesSingularity`` when the contour cannot enclose them. ``weeks_invert`` samples off both DFT grids and refuses a Laguerre mode that aliases onto them with ``AliasedLaguerreModes``, and ``WeeksConfig::laguerre_degree`` must be a multiple of 4. A disk majorant whose singularity lies inside the disk is refused, an observed dyadic Laguerre block that fails the finite-resolution ``n^{-3/2}`` model is refused, and collapsed or non-finite Talbot nodes, underflowed Laguerre seeds, and non-finite inputs are refused with typed errors.
 
 - CI checks that every C function in ``include/rgmin.h`` has a doc comment (``scripts/check_header_docs.py``), that every DOI and URL in the tracked sources resolves (``scripts/check_links.py``), and that rustdoc builds with warnings as errors.
   The docs workflow builds with ``-W`` and fails when the tracked rst under ``docs/source`` is stale.
@@ -462,7 +462,7 @@ Changed
 
 - GROMACS steepest descent multiplies a rejected displacement by 0.5, matching ``do_steep`` in GROMACS 2025.4. ``GromacsSteepConfig::with_shrink`` selects another factor in ``(0, 1)``, including the reference manual's 0.2.
 
-- Public output structs are non-exhaustive, so a later field stays compatible for callers that read the fields and match with ``..``. This covers the matrix-free Lanczos outputs (``TridiagEigh``, ``QuadratureEstimate``, ``PcgResult``, ``DeflatedPair``, ``ExtremePairsReport``, ``SlqLogDetReport``), the Gauss–Legendre and Lobatto results, the Magnus step and matrix exponential, and the eOn step record ``EonFeat``. A caller that supplies its own deflation pair uses ``DeflatedPair::new``. ``LineSearchOptions`` is non-exhaustive as well and still starts from ``Default`` or ``with_objective_roundoff``. The C ABI is unchanged.
+- Public output structs are non-exhaustive, so a later field stays compatible for callers that read the fields and match with ``..``. This covers the matrix-free Lanczos outputs (``TridiagEigh``, ``QuadratureEstimate``, ``PcgResult``, ``DeflatedPair``, ``ExtremePairsReport``, ``SlqLogDetReport``), the Gauss-Legendre and Lobatto results, the Magnus step and matrix exponential, and the eOn step record ``EonFeat``. A caller that supplies its own deflation pair uses ``DeflatedPair::new``. ``LineSearchOptions`` is non-exhaustive as well and still starts from ``Default`` or ``with_objective_roundoff``. The C ABI is unchanged.
 
 Fixed
 ^^^^^
@@ -774,7 +774,7 @@ Changed
 - An interior point skips the bounds clip, and a Euclidean session keeps the gradient it already owns.
   Polak-Ribiere forms ``g · (g - g_old)`` in the dot product.
   A backtracking line search keeps its lowest trial without copying that vector.
-  FIRE 2.0 does not build the post-step force, which only FIRE 1.0 mixes.
+  Both FIRE kinds build the post-step force, and only FIRE 1.0 mixes it.
   L-BFGS reuses the curvature dots stored with each pair.
   The Morse-chain iterates are unchanged.
 
@@ -1251,7 +1251,7 @@ and ``newton-pcg`` (``RGMIN_NEWTON_CG`` = 21, ``RGMIN_NEWTON_PCG`` = 22).
 Hessian access is a product, analytic from ``rgmin_solver_step_hvp``
 / ``rgmin_minimize_hvp`` and a one-gradient forward difference from
 ``rgmin_solver_step``. ``maxmove`` caps the Euclidean trust radius; a
-per-atom cap clips the trial and the boundary test sees the
+per-atom cap clips the trial and the boundary test uses the
 pre-clip length. ``rgmin_solver_gradient_calls`` and
 ``rgmin_solver_hvp_calls`` count the two. ``rgmin_method_from_name``
 parses the token. ``abi_minor`` 27. Steihaug 1983
@@ -1358,7 +1358,7 @@ Each direction ends at the subspace minimizer from the Cauchy point, and the str
 An interior point skips the bounds clip, and a Euclidean session keeps the gradient it already owns.
 Polak-Ribiere forms ``g · (g - g_old)`` in the dot product.
 A backtracking line search keeps its lowest trial without copying that vector.
-FIRE 2.0 does not build the post-step force, which only FIRE 1.0 mixes.
+Both FIRE kinds build the post-step force, and only FIRE 1.0 mixes it.
 L-BFGS reuses the curvature dots stored with each pair.
 The Morse-chain iterates are unchanged.
 

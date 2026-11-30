@@ -185,7 +185,7 @@ A fixed ``gtol`` set under the floor keeps iterating after the gradient
 is noise. On LJ38 (``n = 114``) and on Lennard-Jones at the eOn
 heptamer coordinates (``lj-pt7-geom``, 7 free atoms, ``n = 21``) the
 scaled floor stops in tens of calls once sampling is counted. The
-tight tolerance ``0.1 sqrt(n) σ`` is censored at 2000 iterations on
+tight tolerance ``0.1 sqrt(n) σ`` is censored at the 2000-iteration cap on
 every force-only Gaussian seed. At ``σ ≤ 3e-4`` the two endpoints
 agree to about ``1e-6`` eV. At ``σ = 1e-2`` the early stop sits higher,
 near ``1e-3`` eV, while the budget-exhausted run is closer to the

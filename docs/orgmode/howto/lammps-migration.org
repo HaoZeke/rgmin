@@ -61,7 +61,7 @@ The other rgmin methods are refused with an error.
 ~bfgs~, ~sr1~ and ~sr2~ store a dense ~3N~ by ~3N~ matrix.
 ~newton~, ~rfo~ and ~dogleg~ need a dense Hessian.
 The nonlinear CG family, Adam and Newton-CG take session steps without a line search and stopped short of ~ftol~ on the test systems.
-For example, at ~ftol 1e-8~ Hager-Zhang stopped at 10,000 iterations on a rattled 864-atom LJ crystal that L-BFGS relaxed in 57.
+For example, at ~ftol 1e-8~ Hager-Zhang hit the 10,000-iteration cap on a rattled 864-atom LJ crystal that L-BFGS relaxed in 57.
 
 ** Stopping criteria
 
@@ -176,7 +176,7 @@ Both converged on 4 ranks, where the forces are summed in another order.
 The runs that converged agree on the energy of each case to within 1e-13 relative.
 
 ~rgmin lbfgs~ took the fewest force calls and the least time on every case, between half and three fifths of the calls of ~cg~, which spends two calls on each iteration.
-On 4 ranks it took the same 145 iterations and 146 force calls as on one rank.
+On 4 ranks the iteration count (145) and the force calls (146) matched the one-rank run.
 rgmin's ~fire~ took no more force calls than LAMMPS's ~fire~ on any case, but more time on the 32k cell: 6.8 s against 6.3 s serially and 2.4 s against 1.6 s on 4 ranks.
 With the same number of force calls, the extra time is the plugin's own work on each call: the gather and scatter between local atoms and the global vector, the sum of the full ~3N~ gradient across ranks, and the session's vector operations, which every rank repeats.
 ~fire2~, the Guénolé 2020 parameters with rgmin's FIRE 2.0 step, took about three times the iterations of LAMMPS's ~fire~ on the 32k cell.

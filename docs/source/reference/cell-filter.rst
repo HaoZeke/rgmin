@@ -68,7 +68,7 @@ The gradient is the derivative of the enthalpy of the projected geometry.
 A masked entry of :math:`F` stays at the identity, and a finite difference of the value matches the gradient.
 ASE 3.23 zeroes the corresponding virial entries and writes the proposed cell unchanged.
 This wrapper projects :math:`F`.
-It does not hold the matching Cartesian entries of a skewed cell.
+The matching Cartesian entries of a skewed cell remain unconstrained.
 
 Units
 ~~~~~

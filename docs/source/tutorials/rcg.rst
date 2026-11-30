@@ -88,4 +88,4 @@ There it keeps the session's rules:
   The norms, the transport scaling and the conjugacy coefficient do read ``Manifold::inner``, which is the conformal metric on the Poincare ball and the Minkowski form on the hyperboloid.
 
 - A step whose best finite decrease misses the energy noise of ``NoiseFloor::with_eps_f`` keeps its start and reports ``Status::NoiseFloor``, as the other methods do.
-  The direction and step memory are the ones held at that start, not the ones the step built at the refused point.
+  The direction and step memory are the ones held at that start rather than the ones the step built at the refused point.

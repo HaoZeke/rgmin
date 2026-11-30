@@ -19,7 +19,7 @@ where each half of that claim is proved.
 
 CG's iteration count grows with the spread of the Hessian's spectrum.
 Cluster and kernel Hessians typically carry a few stiff modes over a
-soft bulk -- bond-stretch scales over collective, floppy ones. A
+soft bulk: bond-stretch scales over collective, floppy ones. A
 preconditioner that captures the stiff subspace and rescales it down
 to the bulk flattens the effective spectrum, and the iteration count
 drops to that of the easy part. The stiff subspace is low-rank, which
@@ -56,8 +56,8 @@ construction's legitimacy:
 
 - ``shifted_weight_pos`` / ``equalized_weight_bounds``: with nonnegative
   kept eigenvalues and a positive shift, every weight the solve divides
-  by is positive and every damping factor sits in (0, 1] -- no zero
-  division, no sign flip, no amplification.
+  by is positive and every damping factor sits in (0, 1]. That rules out zero
+  division, sign flips, and amplification.
 
 3 Exactness: the scale-invariance argument
 ------------------------------------------
@@ -88,7 +88,7 @@ total actions than the plain solve (the clock actually sped up).
 --------------------------------
 
 The same discipline says where not to randomize. The ``par`` feature's
-host threading was measured 2.6x slower than serial at n = 20000 and
+host threading was measured 2.6 times slower than serial at n = 20000 and
 now sits behind a length floor; stochastic-dynamics noise inside an
 acceptance chain is priced exponentially by the consumer's own
 theorems (anneal's ``shave_convicts``); and any preconditioner that is

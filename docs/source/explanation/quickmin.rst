@@ -9,11 +9,10 @@ reference update is
 
 ::
 
-    v ← (v · F / |F|²) F    when v · F ≥ 0 and |F| > 0
-    v ← 0                   otherwise
-    v ← v + Δt F
+    v := (v · F / |F|²) F    when v · F >= 0 and |F| > 0
+    v := 0                   otherwise
+    v := v + Δt F
     Δx = Δt v
-
 
 ``quickmin_baseline`` is that update and nothing else. A negative
 projection takes the second branch, so the velocity that enters the
@@ -31,7 +30,6 @@ own cap. The next projection then sees the motion that happened. On
 ::
 
     E = ½ (y - 0.2 x)² + 0.02 x²
-
 
 from ``(2, 0)`` with ``Δt = 0.2`` and cap ``0.08``, eighty reference steps
 that keep the uncapped velocity stay above ``10⁻⁷``, and the same steps
@@ -113,7 +111,7 @@ the eOn step can raise the energy even under ``Δt² λ_max < 2``
 The eOn options never converge LJ38 from random packings in 2000
 steps; the FIRE time step is what converges it. The per-atom
 projection halves the LJ38 calls and costs 12 calls on the seven-atom
-island, so it is an option, not the default. A restart or a backtrack
+island, so it is opt-in and off by default. A restart or a backtrack
 after an energy rise, a ten-fold ``Δt_max``, and dropping the clamp
 rescale moved the LJ38 mean by at most 9 calls and the others by at
 most 0.4, and none of them converged another start; they were removed.

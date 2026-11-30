@@ -340,7 +340,7 @@ the direction is a Newton step, not a two-loop pair history.
 What beat OptBench min, and what did not
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-Chill OptBench min, repo INIs (LJ38 ``norm2(F) = 0.01``, Morse
+Chill OptBench min, repo INI files (LJ38 ``norm2(F) = 0.01``, Morse
 ``1e-3``), 100/100 clusters. Force-call averages on converged
 runs. OPTIM 2014 is 176 / 46.
 
@@ -385,15 +385,15 @@ Do not beat rematch (100/100 unless noted):
     +---------------------------------------------+------------------------+-----------------------------------------------------------------------------------------+
     | local CG                                    | 449                    | 106                                                                                     |
     +---------------------------------------------+------------------------+-----------------------------------------------------------------------------------------+
-    | xtsci Hager–Zhang                           | 13859 (20 fail)        | 5336 (10 fail)                                                                          |
+    | xtsci Hager-Zhang                           | 13859 (20 fail)        | 5336 (10 fail)                                                                          |
     +---------------------------------------------+------------------------+-----------------------------------------------------------------------------------------+
-    | xtsci Liu–Storey                            | 13877 (12 fail)        | 5321 (10 fail)                                                                          |
+    | xtsci Liu-Storey                            | 13877 (12 fail)        | 5321 (10 fail)                                                                          |
     +---------------------------------------------+------------------------+-----------------------------------------------------------------------------------------+
     | xtsci FR-PR                                 | 14487 (12 fail)        | 5182 (10 fail)                                                                          |
     +---------------------------------------------+------------------------+-----------------------------------------------------------------------------------------+
-    | xtsci Polak–Ribiere                         | 14541 (8 fail)         | 5095 (10 fail)                                                                          |
+    | xtsci Polak-Ribiere                         | 14541 (8 fail)         | 5095 (10 fail)                                                                          |
     +---------------------------------------------+------------------------+-----------------------------------------------------------------------------------------+
-    | xtsci Hestenes–Stiefel                      | 14220 (14 fail)        | 6474 (10 fail)                                                                          |
+    | xtsci Hestenes-Stiefel                      | 14220 (14 fail)        | 6474 (10 fail)                                                                          |
     +---------------------------------------------+------------------------+-----------------------------------------------------------------------------------------+
     | xtsci L-BFGS (no pair)                      | 11144 (1 fail)         | 4538 (10 fail)                                                                          |
     +---------------------------------------------+------------------------+-----------------------------------------------------------------------------------------+
@@ -417,9 +417,9 @@ Do not beat rematch (100/100 unless noted):
     +---------------------------------------------+------------------------+-----------------------------------------------------------------------------------------+
     | xtsci conjugate descent                     | 357370 (83 fail)       | 33779 (31 fail)                                                                         |
     +---------------------------------------------+------------------------+-----------------------------------------------------------------------------------------+
-    | xtsci Dai–Yuan                              | 332068 (93 fail)       | 31329 (47 fail)                                                                         |
+    | xtsci Dai-Yuan                              | 332068 (93 fail)       | 31329 (47 fail)                                                                         |
     +---------------------------------------------+------------------------+-----------------------------------------------------------------------------------------+
-    | xtsci Fletcher–Reeves                       | 429282 (97 fail)       | 44414 (69 fail)                                                                         |
+    | xtsci Fletcher-Reeves                       | 429282 (97 fail)       | 44414 (69 fail)                                                                         |
     +---------------------------------------------+------------------------+-----------------------------------------------------------------------------------------+
     | xtsci PSO                                   | fail 100/100           | fail 100/100                                                                            |
     +---------------------------------------------+------------------------+-----------------------------------------------------------------------------------------+
@@ -465,7 +465,7 @@ SO(3) and SE(3) reject a 3N cluster. Sphere/Stiefel on 3N stay
 on ``S^{3N-1}`` and die on maxiter. Isolated molecules use
 ``rigid_quotient`` or ``mw_rigid``. PSO force
 counts match ``max_iterations`` (10000 LJ38 / 1000 Morse) times
-swarm work, not a 230x230 product. SR2 is Powell's symmetric Broyden
+swarm work rather than a 230 by 230 product. SR2 is Powell's symmetric Broyden
 update in the SR1 trust region; the old rank-1 map failed the secant
 condition.
 
@@ -527,7 +527,7 @@ These four tokens share ``rgmin_solver_t`` and a fused ``(f, g)``.
   `10.1093/imanum/8.1.141 <https://doi.org/10.1093/imanum/8.1.141>`_) with Raydan's nonmonotone globalization
   (`10.1137/S1052623494266365 <https://doi.org/10.1137/S1052623494266365>`_) is a two-point spectral step.
 
-- Powell dogleg (Nocedal–Wright algorithm 4.1) consumes the host
+- Powell dogleg (Nocedal and Wright, algorithm 4.1) consumes the host
   pair Hessian already passed to ``rgmin_solver_step_hess``.
 
 - Steihaug–Toint Newton-CG (``newton-cg``, and ``newton-pcg`` with a
@@ -537,9 +537,9 @@ These four tokens share ``rgmin_solver_t`` and a fused ``(f, g)``.
   trust ceiling; a per-atom cap clips the trial only.
   Steihaug 1983
   (`10.1137/0720042 <https://doi.org/10.1137/0720042>`_),
-  Nocedal–Wright chapter 7.
+  Nocedal and Wright, chapter 7.
 
-ARC, DFP, SPSA, CMA-ES, Nelder–Mead, and BOBYQA were surveyed and
+ARC, DFP, SPSA, CMA-ES, Nelder-Mead, and BOBYQA were surveyed and
 not added: DFP is dominated by BFGS already in the crate, and the
 derivative-free methods waste force calls on an analytic PES.
 
@@ -614,7 +614,7 @@ On Euclidean space the transport is the identity and the update is
 the cautious BFGS method of Li and Fukushima 2001
 (`10.1137/S1052623499354242 <https://doi.org/10.1137/S1052623499354242>`_).
 The section 7 choices are memory 4, ``vartheta(t) = 10^{-4} t``, an
-Armijo–Goldstein backtrack from a unit trial, and the stop
+Armijo-Goldstein backtrack from a unit trial, and the stop
 ``||g_f|| / ||g_0|| < 10^{-6}``. The vector transport is the parallel
 transport of the exponential when that pair exists. This is not the
 sphere great-circle search, and the default Euclidean L-BFGS step

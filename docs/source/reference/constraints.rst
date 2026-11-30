@@ -69,7 +69,7 @@ SHAKE
 ^^^^^
 
 Gauss-Seidel SHAKE takes the constraints of a block in turn and moves the two atoms of each along its anchor bond by the Newton step of its own length equation, split by the inverse masses.
-A constraint within its tolerance is skipped.
+A constraint already within its tolerance moves no atoms.
 SHAKE returns ``ConstraintError::Reversed`` when a trial bond turns a right angle or more from its anchor direction.
 No correction along the anchor bond can then restore its length.
 

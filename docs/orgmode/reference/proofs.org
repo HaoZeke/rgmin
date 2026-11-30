@@ -3,7 +3,7 @@
 
 The Lean development under ~proofs/lean/Rgmin/~ pins the exact
 rational facts the solvers' termination and honesty arguments rest
-on. It builds on Mathlib, so the statements are the real ones: widths
+on. It uses Mathlib, so the statements are the real ones: widths
 and radii over the reals, `Real.sqrt` in the boundary root rather
 than a named-root hypothesis, actual limits for the termination
 envelopes, and the Gram positive-semidefiniteness of the sketch as a
@@ -11,7 +11,7 @@ matrix theorem. Check it with ~lake exe cache get && lake build~ in
 ~proofs/lean/~; the cache makes Mathlib a download, not a compile.
 
 The division of labor is deliberate. The Lean side proves the exact
-algebra and the budget envelopes -- facts about the formulas, true in
+algebra and the budget envelopes: facts about the formulas, true in
 every execution. The Rust tests hold the floating-point
 implementation to those facts at concrete tolerances. A claim without
 a row in both columns is an opinion.

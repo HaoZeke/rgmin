@@ -486,7 +486,7 @@ The retraction normalizes the step inside :math:`U`,
     R_x(v) = \frac{P_U (x + v)}{\|P_U (x + v)\|}.
 
 
-For :math:`x \in S(U)` and a tangent :math:`v` the projection changes nothing in exact arithmetic, so :math:`R_x(v)` is the point of :math:`S(U)` nearest to :math:`x + v`.
+For :math:`x \in S(U)` and a tangent :math:`v` the projection changes nothing in exact arithmetic, so :math:`R_x(v)` minimizes the distance to :math:`x + v` over :math:`S(U)`.
 That is the metric projection retraction, which is second order (Boumal, Propositions 5.54 and 5.55, and Example 5.43 for the sphere).
 In floating point the projection removes the rounding that would otherwise build up along the excluded directions over a long run.
 Transport is projection onto the arrival tangent space.
@@ -515,7 +515,7 @@ the sphere's formula with :math:`P_x` in place of :math:`I - x x^\top`.
 For :math:`x \in S(U)` and a tangent :math:`v`, the great circle :math:`\cos(t \|v\|)\, x + \sin(t \|v\|)\, v / \|v\|` stays in :math:`U`, and a geodesic of :math:`S^{n-1}` that stays in a submanifold is a geodesic of the submanifold.
 The exponential, logarithm, distance and parallel transport are therefore the sphere's, the injectivity radius is :math:`\pi`, and so is ``typical_dist``.
 
-Gram–Schmidt runs twice over the rows, which keeps them orthonormal to rounding even when they are nearly dependent.
+Gram-Schmidt runs twice over the rows, which keeps them orthonormal to rounding even when they are nearly dependent.
 After the two passes the residual of a row of length :math:`L` carries an error of order :math:`\varepsilon L`, and normalizing a residual of length :math:`\rho` leaves an error of order :math:`\varepsilon L / \rho` in its orthogonality to the earlier rows.
 A row whose residual is at most :math:`\sqrt{\varepsilon}\, L` would leave more than :math:`\sqrt{\varepsilon}`, and is refused as dependent.
 The constructors also refuse an ambient dimension of zero, an entry that is not finite, no kept direction and excluded directions that fill :math:`\mathbb{R}^n`, all with ``Error::SubspaceBasis``.
@@ -599,7 +599,7 @@ The plane :math:`\{q : n \cdot (q - c) = d\}` is named by its normal and its off
 
 
 names the same plane.
-The pivot is a parameter of the objective, not a coordinate of the manifold, so the move changes both the packed point and the function that reads it.
+The pivot is a parameter of the objective and lies outside the manifold coordinates, so the move changes both the packed point and the function that reads it.
 
 About a fixed pivot, turning the normal also moves the plane where it crosses the saddle region, so rotation and offset couple.
 The two parametrizations differ by the shear :math:`(n, d) \mapsto (n, d - n \cdot \Delta c)`, :math:`\Delta c = c' - c`: a turn :math:`u` about :math:`c` is, about :math:`c'`, the same turn with the offset changed by :math:`-u \cdot \Delta c`.
@@ -678,7 +678,7 @@ The items of section 4.6 map onto the crate as follows.
    ``ProductFactor::new(ManifoldKind::Euclidean, 1)`` carries the offset.
    SPD(1) is the half-line :math:`d > 0`, and no metric on it lets the offset change sign.
    From a pivot at the origin the optimal offset of the test plane is :math:`e_1 \cdot q^\ddagger = -0.8`.
-   On SPD(1) the retraction :math:`d + v + v^2 / (2d)` never goes below :math:`d / 2`, and in the affine-invariant metric the gradient norm :math:`d\,|\partial f / \partial d|` vanishes with :math:`d`, so the run stops on the gradient tolerance after 116 iterations at :math:`d \approx 5 \times 10^{-11}` with :math:`f` still 0.47 above :math:`f^*`.
+   On SPD(1) the retraction :math:`d + v + v^2 / (2d)` never goes below :math:`d / 2`, and in the affine-invariant metric the gradient norm :math:`d\,|\partial f / \partial d|` vanishes with :math:`d`, so the run meets the gradient tolerance at iteration 116 at :math:`d \approx 5 \times 10^{-11}` with :math:`f` still 0.47 above :math:`f^*`.
 
 2. *Weights and a preconditioner.*
    ``ProductFactor::with_weight`` sets the block weights of the design's section 4.2, and ``ProductFactor::with_metric`` attaches a tangent metric, here the harmonic rotation block :math:`k_B T (I + |\lambda_1| H_\parallel^{-1})` compressed to the tangent space.

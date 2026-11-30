@@ -64,5 +64,5 @@ term is the ``dihedrals`` flag.
 The neighbour list for Exp is the caller's. Lindh and the bonded
 metric build their own pairs with a cell list. The bench's ``-ff`` arm
 uses unit bond curvatures and an angle curvature of 0.1. That is a
-bonded geometric metric, not the parameterised field of Makri, Ortner,
+bonded geometric metric rather than the parameterised field of Makri, Ortner,
 and Kermode 2019.

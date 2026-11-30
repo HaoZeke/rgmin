@@ -114,7 +114,7 @@ construction, both in ``Steihaug.lean``:
 
 - ``boundary_on_sphere``: the root lands exactly on the sphere,
   norm(z + tau d)\ :sup:`2`\ = r\ :sup:`2`\, in whichever inner product the caller
-  tracked -- the same algebra serves the Euclidean and preconditioned
+  tracked, so the same algebra serves the Euclidean and preconditioned
   runs.
 
 - ``boundary_tau_nonneg``: inside the region the root is nonnegative;

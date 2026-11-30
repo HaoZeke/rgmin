@@ -189,7 +189,7 @@ Subspace sphere
 - ``SubspaceSphere::excluding(basis: Array2<f64>) -> Result<Self>`` takes :math:`U` as the orthogonal complement of that span; no row gives the whole sphere :math:`S^{n-1}`.
 
 ``ManifoldKind::sphere_within(basis)`` and ``ManifoldKind::sphere_excluding(basis)`` wrap them in ``ManifoldKind::SubspaceSphere(Arc<SubspaceSphere>)``, whose ``as_str`` is ``"subspace_sphere"``.
-The rows are orthonormalized by modified Gram–Schmidt with a second pass.
+The rows are orthonormalized by two sweeps of modified Gram-Schmidt.
 Both constructors fail with ``Error::SubspaceBasis { what }``, where ``what`` is one of:
 
 - ``"the ambient dimension must be positive"``;

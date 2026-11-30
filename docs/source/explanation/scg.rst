@@ -28,7 +28,7 @@ Delta = 2 (f(x + alpha d) - f(x)) / (alpha mu)
 
 measures how quadratic the function actually was, and lambda is
 lowered when the model earned trust (Delta large) and raised
-fourfold when it did not -- the same shrink-grow policy as
+fourfold when it did not. This is the same shrink-grow policy as
 ``update_radius``, acting on stiffness instead of length.
 
 2 A bound on the step
@@ -55,7 +55,7 @@ into an action cost; nothing else in the algorithm changes.
 ------------
 
 A non-descent direction (mu >= 0) resets to steepest descent before
-the step is priced -- conjugacy is a performance device, never a
+the step is priced. Conjugacy is a performance device, never a
 correctness assumption. Non-finite trial values raise the damping and
 retry within a fixed budget, and a probe that cannot find a finite
 curvature reports ``ScgStalled`` rather than inventing one. The

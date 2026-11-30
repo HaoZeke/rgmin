@@ -19,7 +19,7 @@ The clones are ``x86_64+avx512f+fma`` (rustc >= 1.89, ``build.rs`` cfg
 the default clone. Code outside the clones stays on the compiler
 default, x86-64 and armv8-a. The build does not pass ``-C target-cpu``
 or ``-march``. Selection is runtime. A CPU without a clone runs the
-default clone. It does not execute that clone's instructions.
+default clone and never runs the specialized clone's instructions.
 
 ``RGMIN_SIMD`` is read once, in the ``OnceLock`` that caches the override.
 Accepted names are ``scalar``, ``avx2``, ``avx512``, ``neon``, and ``sve``.

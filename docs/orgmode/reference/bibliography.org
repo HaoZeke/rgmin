@@ -4,7 +4,7 @@
 
 * Bibliography
 
-Validated DOIs only. The Sphinx bibliography is
+Only entries with a validated DOI are listed. The Sphinx bibliography is
 ~docs/source/references.bib~, consumed by ~sphinxcontrib-bibtex~
 (biblatex .bib, unsrt). New citations enter through ookcite
 (~validate_doi~, then ~add_to_collection~ on ~rgmin-docs~), never

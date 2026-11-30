@@ -167,7 +167,7 @@ Nocedal-Wright equation numbers are the contract:
 - L-BFGS two-loop is 7.4, scale is 7.20
 - Strong Wolfe is 3.5 / 3.6
 - Goldstein is 3.11
-- Hager-Zhang beta is paper equation 1.3, not the C++ port
+- Hager-Zhang beta follows paper equation 1.3 rather than the C++ port
 
 ** Docs
 

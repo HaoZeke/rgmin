@@ -94,7 +94,7 @@ Objects
 ``ecnoise``
     Moré–Wild difference table for the noise in an energy
     or in one projection of the gradient, plus the 2012 forward and
-    gradient steps (Algorithm 5.1, not the noise table). One uniform
+    gradient steps (Algorithm 5.1, separate from the noise table). One uniform
     projection has variance ``tr(Σ) / n``. ``Control::noise_floor`` stops at
     ``c * sqrt(n_free) * eps_g`` with ``Status::NoiseFloor``, after the
     ``gtol`` test. The same stop fires when a line search finds no trial

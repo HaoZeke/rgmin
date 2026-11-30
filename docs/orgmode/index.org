@@ -50,7 +50,7 @@ without a line search: the eOn cap of 0.2, a curvature probe on the
 first step, and a memory reset when the proposal is at least that
 long. ~LbfgsStep::Scaled~ keeps a shortened pair.
 ~LbfgsStep::Wolfe~ opts into the strong Wolfe search (Nocedal and
-Wright algorithms 3.5--3.6). Hopping chains keep that solver's pair
+Wright algorithms 3.5 and 3.6). Hopping chains keep that solver's pair
 history on ~Lbfgs~; anneal's ~WarmLbfgs~ is a thin handle around it.
 
 Saddle, band, and IRC sessions live in ~rgsaddle~. They consume this

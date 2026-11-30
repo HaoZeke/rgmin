@@ -306,7 +306,7 @@ Packing notes
   translations and three infinitesimal rotations
   (``R^{3N}/SE(3)``). Periodic: Sella ``proj_rot = false``, so only
   translations (``R^{3N}/T(3)``) via ``rgmin_solver_set_periodic``.
-  TRICs are a different chart, not a different packing here.
+  TRIC coordinates use a different chart with the same packing here.
 
 - ``MwRigid`` is the same 3N packing. Masses are per atom (length
   N). The IRC path itself is steepest descent in that metric,
@@ -363,8 +363,8 @@ Packing notes
   doubly-stochastic matrix packed row-major (``n^2``, ``n >= 2``).
   Projection is Fisher-orthogonal onto ``V 1 = V^T 1 = 0``.
   Retraction is ``X ⊙ exp(V ⊘ X)`` then Sinkhorn. Transport is
-  projection at arrival. It is not the simplex, not the sphere,
-  and not a 3N cluster. C token 18
+  projection at arrival. It is distinct from the simplex, the sphere,
+  and a 3N cluster. C token 18
   (``rgmin_solver_set_multinomial_ds``).
 
 - ``MultinomialSymmetric { n }`` is manopt
@@ -372,8 +372,8 @@ Packing notes
   doubly-stochastic matrix packed row-major (``n^2``, ``n >= 2``).
   Projection is Fisher-orthogonal onto symmetric ``V 1 = 0``.
   Retraction is ``X ⊙ exp(V ⊘ X)`` then Sinkhorn then symmetrize.
-  Transport is projection at arrival. It is not the simplex, not
-  the unsigned Birkhoff polytope, not the sphere, and not a 3N
+  Transport is projection at arrival. It is distinct from the simplex,
+  the unsigned Birkhoff polytope, the sphere, and a 3N
   cluster. C token 19 (``rgmin_solver_set_multinomial_sym``).
 
 - ``SphereComplex { n }`` is manopt ``spherecomplexfactory``: the
@@ -386,8 +386,8 @@ Packing notes
 - ``Positive { n }`` is manopt ``positivefactory``: the open
   positive orthant of packed length ``n``. Projection is the
   identity. Retraction is ``x odot exp(v oslash x)``. Transport
-  is the identity. It is not the sphere, not the simplex, and
-  not a 3N cluster. C token 21 (``rgmin_solver_set_positive``).
+  is the identity. It is distinct from the sphere, the simplex, and
+  a 3N cluster. C token 21 (``rgmin_solver_set_positive``).
 
 - ``CenteredMatrix { m, n, rows }`` is manopt
   ``centeredmatrixfactory``: an ``m x n`` matrix packed row-major

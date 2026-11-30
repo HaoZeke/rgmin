@@ -3,7 +3,7 @@
 Constrain an IRC step to the mass-weighted sphere
 -------------------------------------------------
 
-The inner Gonzalez--Schlegel / Sella IRC step
+The inner Gonzalez-Schlegel / Sella IRC step
 :cite:`gonzalezImprovedAlgorithmReaction1989,hermesSellaOpensourceAutomationfriendly2022`
 is not ``ManifoldKind::Sphere`` (the unit sphere about the origin).
 It is an equality on ``MwRigid``:

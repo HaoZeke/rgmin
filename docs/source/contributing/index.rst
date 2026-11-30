@@ -164,7 +164,7 @@ Nocedal-Wright equation numbers are the contract:
 
 - Goldstein is 3.11
 
-- Hager-Zhang beta is paper equation 1.3, not the C++ port
+- Hager-Zhang beta follows paper equation 1.3 rather than the C++ port
 
 Docs
 ~~~~
