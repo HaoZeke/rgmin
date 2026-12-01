@@ -22,40 +22,40 @@
 //! tests divides the value and the slope before the call.
 //!
 //! `dmax` is in the coordinate unit. The LAMMPS default is
-//! [`DMAX`].
+//! [`lammps_line::DMAX`].
 //! A coefficient `alpha` is dimensionless: the step adds `alpha` times
 //! the direction to the start. Quadratic and backtrack open at the
-//! minimum of [`ALPHA_MAX`] and `dmax` divided by the
+//! minimum of [`lammps_line::ALPHA_MAX`] and `dmax` divided by the
 //! largest absolute direction component. Forcezero does not apply
-//! [`ALPHA_MAX`]. Its alpha limit is `dmax` divided by
+//! [`lammps_line::ALPHA_MAX`]. Its alpha limit is `dmax` divided by
 //! that same component.
 //!
-//! The returned [`Outcome::alpha`] is the coefficient of
+//! The returned [`lammps_line::Outcome::alpha`] is the coefficient of
 //! the accepted point. When a quadratic projection is kept, that
 //! coefficient is the projected step. LAMMPS leaves its alpha argument
 //! at the backtracking trial and moves the atoms inside the step
 //! routine.
 //!
 //! Whether coefficient 0 is probed depends on the stop.
-//! [`Stop::Success`] returns the accepted coefficient and
-//! does not probe the start again. [`Stop::NotDownhill`]
-//! and [`Stop::ZeroDirection`] return before any probe.
-//! [`Stop::Invalid`] returns the supplied start value. A
+//! [`lammps_line::Stop::Success`] returns the accepted coefficient and
+//! does not probe the start again. [`lammps_line::Stop::NotDownhill`]
+//! and [`lammps_line::Stop::ZeroDirection`] return before any probe.
+//! [`lammps_line::Stop::Invalid`] returns the supplied start value. A
 //! refused input makes no probe. A non-finite probe returns from that
 //! trial. When that trial's coefficient is not 0, coefficient 0 is not
 //! probed. A non-finite probe at coefficient 0, including a reset, does
 //! call the probe at the start, discards that value, and still returns
 //! the supplied start value. The probe budget and a non-finite
 //! forcezero increment return before the next probe.
-//! [`Stop::ZeroAlpha`],
-//! [`Stop::EnergyTolerance`], and
-//! [`Stop::ZeroQuadratic`] probe coefficient 0 and return
+//! [`lammps_line::Stop::ZeroAlpha`],
+//! [`lammps_line::Stop::EnergyTolerance`], and
+//! [`lammps_line::Stop::ZeroQuadratic`] probe coefficient 0 and return
 //! that value.
 //!
 //! A negative `dmax` is refused after the downhill and zero-direction
 //! checks. LAMMPS would build a negative limit. A search that has not
-//! returned after [`MAX_PROBES`] probes returns
-//! [`Stop::Invalid`]. The LAMMPS routines have no such
+//! returned after [`lammps_line::MAX_PROBES`] probes returns
+//! [`lammps_line::Stop::Invalid`]. The LAMMPS routines have no such
 //! cap. Forcezero with `dmax` equal to zero does not terminate there;
 //! it hits this cap.
 

@@ -1,6 +1,6 @@
 //! Nonlinear CG: conjugacy coefficient and restart.
 //!
-//! [`lammps_line`] searches a direction. It does not read conjugacy state,
+//! [`nlcg::lammps_line`] searches a direction. It does not read conjugacy state,
 //! and no default solver calls it.
 
 /// Quadratic, backtrack, and forcezero searches.
