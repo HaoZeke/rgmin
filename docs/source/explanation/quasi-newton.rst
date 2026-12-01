@@ -142,7 +142,65 @@ keeps far-from-quadratic steps from polluting the memory. Skipping is
 always sound: the two-loop over any subset of valid pairs is the BFGS
 inverse built from exactly those pairs.
 
-6 Bounds: the generalized Cauchy point
+6 Powell damping of a gradient change
+-------------------------------------
+
+``Lbfgs::minimize`` and ``LbfgsPairs::push`` decline a pair whose
+curvature is not positive enough, and they leave the memory as it
+was. ``LbfgsPairs::push_damped`` is the opt-in that replaces the
+gradient change before that gate. ``LbfgsPairs::push_damped_initial``
+is the same call with ``B s = s / inverse_hessian``.
+
+Powell, *A fast algorithm for nonlinearly constrained optimization calculations*, in G. A. Watson (ed.), Numerical Analysis, Dundee
+1977, Lecture Notes in Mathematics 630, Springer, 1978, pages 144
+to 157, replaces ``y`` by a convex combination of ``y`` and ``B s`` when
+the curvature along ``s`` is too small. Gill and Runnoe, *On Recent Developments in BFGS Methods for Unconstrained Optimization*, UCSD
+Center for Computational Mathematics technical report CCoM-22-4
+(Revised October 17, 2023)
+(`UCSD-CCoM-22-04 <https://ccom.ucsd.edu/reports/UCSD-CCoM-22-04.pdf>`_),
+equation (4.1), state the curvature test. The product of the step
+and the gradient change is large enough when it is at least
+``(1 - mu)`` times ``s · B s``, with ``mu`` from 0 to 1 inclusive. Their
+reference [16] is Nocedal and Wright, *Numerical Optimization*,
+first edition, Springer, 1999, and they take ``mu`` as 0.8 from page
+540 of that edition. The convex combination is Powell's. Gill and
+Runnoe display it after equation (4.1). Nocedal and Wright state it
+as Procedure 18.2 (damped BFGS updating) in *Numerical Optimization*,
+second edition (2006)
+(`10.1007/978-0-387-40065-5 <https://doi.org/10.1007/978-0-387-40065-5>`_),
+page 537. The least share of ``s · B s`` is then 0.2, the value of
+``rgmin::secant::POWELL_CURVATURE_FRACTION``.
+
+Let ``c = s · B s`` and ``mu = 1 - fraction``. The fraction must be
+finite and in (0, 1), and ``c`` must be finite. When ``s · y`` is at
+least ``fraction * c``, the stored change is a copy of ``y``, the same
+bits. When ``c <= 0`` and ``s · y`` is below ``fraction * c``,
+``LbfgsPairs::push_damped`` and ``LbfgsPairs::push_damped_initial``
+return ``Error::LbfgsDirection`` and store nothing. When ``c`` is
+positive and ``s · y`` is below that share,
+
+::
+
+    theta = mu / (1 - (s · y) / c)
+    r = theta * y + (1 - theta) * (B s)
+
+The quotient is the same weight as ``mu * c / (c - s · y)`` when the
+difference in that denominator is finite. Exact arithmetic with that
+quotient gives ``s · r = fraction * c``. When ``(s · y) / c`` is not
+finite, the change is ``B s`` plus ``(mu * c) * y / (- s · y)``.
+
+``inverse_hessian`` has the units of ``s`` divided by ``y``. When ``y`` is
+a change of force and ``s`` is a displacement, that unit is length
+squared per energy. ``push_damped`` accepts the vector it is given as
+``B s``. ``push_damped_initial`` uses the scale it is given. A scale
+that is not finite and positive is an error. A zero step is not
+damped. The damped change still has to pass the relative-curvature
+gate of ``push``. A pair that gate declines is ``Ok(false)`` and leaves
+the memory unchanged. An error also leaves the memory unchanged.
+``Lbfgs::minimize`` does not call either method, so the default
+relaxation is the one without this replacement.
+
+7 Bounds: the generalized Cauchy point
 --------------------------------------
 
 ``Lbfgs::minimize_box`` keeps the same pairs and replaces the two-loop direction with the step of limited-memory Broyden-Fletcher-Goldfarb-Shanno with bounds (L-BFGS-B).
@@ -175,7 +233,7 @@ The end point is then x - H g, the two-loop direction up to rounding, and the un
 ``Lbfgs::minimize`` stays on its own step rule. The default is the eOn cap.
 ``LbfgsStep::Wolfe`` opts into the search ``minimize_box`` uses.
 
-7 Session hooks: forget, watched, recognized
+8 Session hooks: forget, watched, recognized
 --------------------------------------------
 
 ``Solver`` (and anneal's ``WarmLbfgs`` face over it) exposes three
@@ -196,7 +254,7 @@ lifecycle hooks whose safety arguments are one sentence each:
   the knowledge is. The identity and refund tests in
   ``tests/lbfgs_state.rs`` pin both behaviors.
 
-8 Non-finite input is not convergence
+9 Non-finite input is not convergence
 -------------------------------------
 
 A gradient with a NaN component has no norm worth trusting; the crate
