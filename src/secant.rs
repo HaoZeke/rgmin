@@ -102,6 +102,216 @@ pub enum SecantError {
     /// The SR1 skip threshold is not finite or not in `[0, 1)`.
     #[error("SR1 skip threshold {0} is not in [0, 1)")]
     Skip(f64),
+    /// Powell's fraction is not finite or not in `(0, 1)`.
+    #[error("Powell curvature fraction {0} is not in (0, 1)")]
+    Fraction(f64),
+    /// `s · B s` is not positive where damping needs a positive product.
+    #[error("Powell product of the step and B s is not positive")]
+    NotPositive,
+    /// The inverse-Hessian scale is not finite and positive.
+    #[error("inverse Hessian scale {0} is not finite and positive")]
+    Scale(f64),
+}
+
+/// Least share of `s · B s` that an undamped pair must meet.
+///
+/// Gill and Runnoe, UCSD Center for Computational Mathematics
+/// technical report CCoM-22-4 (Revised October 17, 2023), equation (4.1),
+/// <https://ccom.ucsd.edu/reports/UCSD-CCoM-22-04.pdf>,
+/// state the curvature test `y · d >= (1 - mu) d · H d` for
+/// `0 <= mu <= 1`. Their reference \[16\] is Nocedal and Wright,
+/// *Numerical Optimization*, first edition (Springer, 1999), and they
+/// take `mu` as 0.8 from page 540 of that edition. The convex
+/// combination is Powell's. Gill and Runnoe display it after equation
+/// (4.1). Procedure 18.2 (damped BFGS updating) in the second edition
+/// (2006), <https://doi.org/10.1007/978-0-387-40065-5>, is on page 537.
+/// The share is `1 - mu`. Written to one decimal place that is 0.2.
+pub const POWELL_CURVATURE_FRACTION: f64 = 0.2;
+
+/// `B s` for `B = I / inverse_hessian`.
+///
+/// `B s = s / inverse_hessian`, so `s · B s` is the squared Euclidean
+/// length of `s` divided by `inverse_hessian`.
+/// `inverse_hessian` has the units of `s` divided by `y`. When `s` is
+/// a displacement and `y` is a change of force, that is length squared
+/// per energy.
+///
+/// A scale that is not finite and positive is [`SecantError::Scale`].
+/// An empty `s` is [`SecantError::Dim`]. A non-finite entry, or a
+/// quotient that is not finite, is [`SecantError::NonFinite`].
+pub fn powell_initial_product(s: &[f64], inverse_hessian: f64) -> Result<Vec<f64>, SecantError> {
+    if s.is_empty() {
+        return Err(SecantError::Dim {
+            n: 0,
+            matrix: 0,
+            step: 0,
+            change: 0,
+        });
+    }
+    if !(inverse_hessian.is_finite() && inverse_hessian > 0.0) {
+        return Err(SecantError::Scale(inverse_hessian));
+    }
+    if s.iter().any(|v| !v.is_finite()) {
+        return Err(SecantError::NonFinite);
+    }
+    let mut out = Vec::with_capacity(s.len());
+    for v in s {
+        let b = v / inverse_hessian;
+        if !b.is_finite() {
+            return Err(SecantError::NonFinite);
+        }
+        out.push(b);
+    }
+    Ok(out)
+}
+
+/// Replace `y` by Powell's damped gradient change.
+///
+/// `b_s` is `B s` before the update. `fraction` is the least acceptable
+/// share of `s · B s`. [`POWELL_CURVATURE_FRACTION`] is the share above.
+///
+/// Let `c = s · B s` and `mu = 1 - fraction`. When `s · y` is at least
+/// `fraction * c`, the result is a copy of `y`, the same bits. When
+/// `c` is positive and `s · y` is below that share, and also below `c`,
+///
+/// `theta = mu / (1 - (s · y) / c)` and each entry is
+/// `theta * y + (1 - theta) * (B s)`.
+///
+/// The quotient is `mu * c / (c - s · y)` when that difference is
+/// finite. Exact arithmetic with that quotient gives
+/// `s · r = fraction * c`. When `(s · y) / c` is not finite, each
+/// entry is `B s` plus `(mu * c * y) / (- s · y)`. When `c <= 0` and
+/// `s · y` is below `fraction * c`, the result is
+/// [`SecantError::NotPositive`]. A non-positive `c` whose `s · y`
+/// still meets the share returns a copy of `y`.
+///
+/// Powell, *A fast algorithm for nonlinearly constrained optimization
+/// calculations*, in G. A. Watson (ed.), Numerical Analysis, Dundee
+/// 1977, Lecture Notes in Mathematics 630, Springer, 1978, pages 144
+/// to 157. Equation (4.1) of Gill and Runnoe is the curvature test.
+/// The combination used here is the one they display after that
+/// equation.
+///
+/// The three slices must have the same positive length. `fraction`
+/// must be finite and in `(0, 1)`. A non-finite entry is
+/// [`SecantError::NonFinite`].
+///
+/// ```
+/// use rgmin::secant::{POWELL_CURVATURE_FRACTION, powell_damped_change};
+///
+/// let s = [1.0, 0.0];
+/// let y = [1.0, 0.0];
+/// let b_s = [1.0, 0.0];
+/// let r = powell_damped_change(&s, &y, &b_s, POWELL_CURVATURE_FRACTION).unwrap();
+/// assert_eq!(r[0].to_bits(), y[0].to_bits());
+/// assert_eq!(r[1].to_bits(), y[1].to_bits());
+/// ```
+pub fn powell_damped_change(
+    s: &[f64],
+    y: &[f64],
+    b_s: &[f64],
+    fraction: f64,
+) -> Result<Vec<f64>, SecantError> {
+    if s.len() != y.len() || s.len() != b_s.len() || s.is_empty() {
+        return Err(SecantError::Dim {
+            n: s.len(),
+            matrix: b_s.len(),
+            step: s.len(),
+            change: y.len(),
+        });
+    }
+    if !(fraction.is_finite() && fraction > 0.0 && fraction < 1.0) {
+        return Err(SecantError::Fraction(fraction));
+    }
+    if s.iter().any(|v| !v.is_finite())
+        || y.iter().any(|v| !v.is_finite())
+        || b_s.iter().any(|v| !v.is_finite())
+    {
+        return Err(SecantError::NonFinite);
+    }
+    let sy = dot(s, y);
+    let sbs = dot(s, b_s);
+    if !(sy.is_finite() && sbs.is_finite()) {
+        return Err(SecantError::NonFinite);
+    }
+    let bound = fraction * sbs;
+    if bound.is_finite() && sy >= bound {
+        return Ok(y.to_vec());
+    }
+    if !(sbs > sy && sbs > 0.0) {
+        return Err(SecantError::NotPositive);
+    }
+    let mu = 1.0 - fraction;
+    if (sy / sbs).is_finite() {
+        let Some(theta) = damping_theta(mu, sbs, sy) else {
+            return Err(SecantError::NonFinite);
+        };
+        let mut r = Vec::with_capacity(s.len());
+        let rest = 1.0 - theta;
+        for i in 0..s.len() {
+            let v = theta * y[i] + rest * b_s[i];
+            if !v.is_finite() {
+                return Err(SecantError::NonFinite);
+            }
+            r.push(v);
+        }
+        return Ok(r);
+    }
+    // `(s · y) / c` is not finite. Each entry adds
+    // `(mu * sbs * y) / (-sy)` to `b_s`.
+    let denom = -sy;
+    if !(denom.is_finite() && denom > 0.0) {
+        return Err(SecantError::NonFinite);
+    }
+    let mut r = Vec::with_capacity(s.len());
+    for i in 0..s.len() {
+        let v = b_s[i] + mul_div3(mu, sbs, y[i], denom);
+        if !v.is_finite() {
+            return Err(SecantError::NonFinite);
+        }
+        r.push(v);
+    }
+    Ok(r)
+}
+
+/// Powell weight `mu / (1 - sy / sbs)` for a finite ratio.
+///
+/// `sbs` is finite and positive. The quotient matches
+/// `mu * sbs / (sbs - sy)` where that difference is finite.
+/// A non-finite weight is `None`.
+fn damping_theta(mu: f64, sbs: f64, sy: f64) -> Option<f64> {
+    debug_assert!(sbs.is_finite() && sbs > 0.0);
+    let ratio = sy / sbs;
+    if !ratio.is_finite() {
+        return None;
+    }
+    let denom = 1.0 - ratio;
+    if !(denom.is_finite() && denom != 0.0) {
+        return None;
+    }
+    let theta = mu / denom;
+    if !theta.is_finite() {
+        return None;
+    }
+    Some(theta)
+}
+
+/// `a * b * c / d` for a finite nonzero `d`.
+///
+/// Each factor is split into a mantissa in `[0.5, 1)` and a power of two.
+/// The mantissas are combined first and the summed exponent is applied
+/// once.
+fn mul_div3(a: f64, b: f64, c: f64, d: f64) -> f64 {
+    if a == 0.0 || b == 0.0 || c == 0.0 {
+        return 0.0;
+    }
+    let sign = a.signum() * b.signum() * c.signum() * d.signum();
+    let (ma, ea) = frexp(a.abs());
+    let (mb, eb) = frexp(b.abs());
+    let (mc, ec) = frexp(c.abs());
+    let (md, ed) = frexp(d.abs());
+    let mant = (ma * mb * mc) / md;
+    sign * ldexp(mant, ea + eb + ec - ed)
 }
 
 fn dot(a: &[f64], b: &[f64]) -> f64 {

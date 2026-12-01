@@ -11,6 +11,9 @@
 //! eOn [`super::LbfgsStep::Capped`] step taken from the same history.
 //! [`LbfgsPairs::push_rho`] takes the caller's `rho` for a pair that
 //! passes that gate.
+//! [`LbfgsPairs::push_damped`] stores Powell's damped gradient change
+//! in place of `y`. [`LbfgsPairs::push`] does not damp, so an existing
+//! caller is unchanged.
 //!
 //! The C ABI is a thin wrapper over [`LbfgsPairs`]:
 //! `rgmin_lbfgs_pairs_create`, `rgmin_lbfgs_pairs_push`,
@@ -159,6 +162,124 @@ impl LbfgsPairs {
         rho: f64,
     ) -> Result<bool> {
         self.store(s, y, Some(rho))
+    }
+
+    /// Store `(s, r)` with Powell's damped change `r` of `y`.
+    ///
+    /// `b_s` is `B s`. [`crate::secant::powell_initial_product`] builds
+    /// `s / inverse_hessian`. [`Self::push_damped_initial`] calls it
+    /// and then this method.
+    ///
+    /// The replacement is [`crate::secant::powell_damped_change`].
+    /// [`Self::push`] then applies the relative-curvature gate. A
+    /// declined pair is `Ok(false)` and leaves the memory unchanged.
+    /// [`Self::push`] does not damp. [`Lbfgs::minimize`] does not call
+    /// this, so a default relaxation is unchanged.
+    ///
+    /// A length other than [`Self::dim`] is an error. A fraction that
+    /// is not finite and in `(0, 1)`, a product `s · B s` that is not
+    /// positive when the pair needs damping, or a non-finite entry is
+    /// an error and leaves the memory unchanged. The call does not
+    /// evaluate an objective.
+    pub fn push_damped(
+        &mut self,
+        s: ArrayView1<'_, f64>,
+        y: ArrayView1<'_, f64>,
+        b_s: ArrayView1<'_, f64>,
+        fraction: f64,
+    ) -> Result<bool> {
+        if s.len() != self.n || y.len() != self.n || b_s.len() != self.n {
+            return Err(Error::LbfgsDirection {
+                what: "pair length does not match the dimension",
+            });
+        }
+        let s_owned: Vec<f64> = s.iter().copied().collect();
+        let y_owned: Vec<f64> = y.iter().copied().collect();
+        let b_owned: Vec<f64> = b_s.iter().copied().collect();
+        let r = match crate::secant::powell_damped_change(&s_owned, &y_owned, &b_owned, fraction) {
+            Ok(r) => r,
+            Err(crate::secant::SecantError::Fraction(_)) => {
+                return Err(Error::LbfgsDirection {
+                    what: "Powell fraction is not in (0, 1)",
+                });
+            }
+            Err(crate::secant::SecantError::NotPositive) => {
+                return Err(Error::LbfgsDirection {
+                    what: "Powell product of the step and B s is not positive",
+                });
+            }
+            Err(crate::secant::SecantError::NonFinite) => {
+                return Err(Error::LbfgsDirection {
+                    what: "Powell damping saw a non-finite entry",
+                });
+            }
+            Err(_) => {
+                return Err(Error::LbfgsDirection {
+                    what: "Powell damping refused the pair",
+                });
+            }
+        };
+        let r = Array1::from_vec(r);
+        self.push(s, r.view())
+    }
+
+    /// Store Powell's damped pair against `B = I / inverse_hessian`.
+    ///
+    /// `inverse_hessian` sets `B s = s / inverse_hessian`. It has the
+    /// units of `s` divided by `y`. When `s` is a displacement and `y`
+    /// is a change of force, that is length squared per energy. A scale
+    /// that is not finite and positive is an error and leaves the
+    /// memory unchanged.
+    ///
+    /// ```
+    /// use ndarray::array;
+    /// use rgmin::secant::POWELL_CURVATURE_FRACTION;
+    /// use rgmin::LbfgsPairs;
+    ///
+    /// let mut plain = LbfgsPairs::new(2, 4).unwrap();
+    /// let mut damped = LbfgsPairs::new(2, 4).unwrap();
+    /// let (s, y) = (array![1.0, 0.0], array![-1.0, 0.0]);
+    /// assert!(!plain.push(s.view(), y.view()).unwrap());
+    /// assert!(plain.is_empty());
+    /// assert!(
+    ///     damped
+    ///         .push_damped_initial(s.view(), y.view(), POWELL_CURVATURE_FRACTION, 1.0)
+    ///         .unwrap()
+    /// );
+    /// assert_eq!(damped.len(), 1);
+    /// ```
+    pub fn push_damped_initial(
+        &mut self,
+        s: ArrayView1<'_, f64>,
+        y: ArrayView1<'_, f64>,
+        fraction: f64,
+        inverse_hessian: f64,
+    ) -> Result<bool> {
+        if s.len() != self.n {
+            return Err(Error::LbfgsDirection {
+                what: "pair length does not match the dimension",
+            });
+        }
+        let s_owned: Vec<f64> = s.iter().copied().collect();
+        let b_s = match crate::secant::powell_initial_product(&s_owned, inverse_hessian) {
+            Ok(b_s) => b_s,
+            Err(crate::secant::SecantError::Scale(_)) => {
+                return Err(Error::LbfgsDirection {
+                    what: "inverse Hessian scale is not finite and positive",
+                });
+            }
+            Err(crate::secant::SecantError::NonFinite) => {
+                return Err(Error::LbfgsDirection {
+                    what: "Powell damping saw a non-finite entry",
+                });
+            }
+            Err(_) => {
+                return Err(Error::LbfgsDirection {
+                    what: "Powell damping refused the pair",
+                });
+            }
+        };
+        self.push_damped(s, y, ArrayView1::from(&b_s), fraction)
     }
 
     fn store(
