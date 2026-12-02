@@ -13,12 +13,24 @@
 //! Evaluations do not depend on the repeat.
 //!
 //! `env -i PATH HOME LANG cargo run --release --example lbfgs_capped`
+//!
+//! `RGMIN_POWELL_ARM=1` appends one opt-in arm per problem. That arm
+//! calls [`rgmin::LbfgsPairs::push_damped_initial`] with
+//! [`rgmin::secant::POWELL_CURVATURE_FRACTION`] and
+//! [`rgmin::EON_INVERSE_CURVATURE`]. It runs only when the
+//! variable is `1`. The arms above do not call it. The arm has no
+//! finite-difference curvature probe, so its evaluation count is not
+//! the capped arm's count.
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Instant;
 
 use ndarray::{Array1, ArrayView1};
-use rgmin::{Control, Lbfgs, LbfgsStep, Method, Oracle, Solver, StopNorm};
+use rgmin::secant::POWELL_CURVATURE_FRACTION;
+use rgmin::{
+    Control, EON_INVERSE_CURVATURE, Lbfgs, LbfgsH0, LbfgsPairs, LbfgsStep, Method, Oracle, Solver,
+    StopNorm, lbfgs_bb2_inverse_scale,
+};
 
 const REPEATS: usize = 7;
 const BUDGET: usize = 100_000;
@@ -247,6 +259,107 @@ fn time_session(x0: &Array1<f64>, capped: bool, tol: f64, fg: &Force) -> Row {
     row
 }
 
+fn atom_scale(step: &Array1<f64>, cap: f64, to_cap: bool) -> Array1<f64> {
+    let mut max_r = 0.0_f64;
+    let mut i = 0;
+    while i < step.len() {
+        let end = (i + 3).min(step.len());
+        let mut r2 = 0.0;
+        for k in i..end {
+            r2 += step[k] * step[k];
+        }
+        max_r = max_r.max(r2.sqrt());
+        i = end;
+    }
+    if !max_r.is_finite() || max_r == 0.0 {
+        return step.clone();
+    }
+    let scale = if to_cap || max_r > cap {
+        cap / max_r
+    } else {
+        1.0
+    };
+    step * scale
+}
+
+fn time_powell(x0: &Array1<f64>, fg: &Force) -> Row {
+    let mut times = Vec::with_capacity(REPEATS);
+    let mut row = Row {
+        evals: 0,
+        ms: 0.0,
+        g: 0.0,
+        f: 0.0,
+    };
+    for rep in 0..REPEATS {
+        let mut calls = 0usize;
+        let mut eval = |x: ArrayView1<f64>| {
+            calls += 1;
+            fg(x)
+        };
+        let mut x = x0.clone();
+        let (mut f, mut g) = eval(x.view());
+        let mut pairs = LbfgsPairs::new(x.len(), 8).expect("dimension");
+        let mut h0 = EON_INVERSE_CURVATURE;
+        let t0 = Instant::now();
+        for _ in 0..BUDGET {
+            if ginf(&g) < 1e-6 {
+                break;
+            }
+            let steep = g.mapv(|v| -v);
+            let mut direction = if pairs.is_empty() {
+                steep.clone()
+            } else {
+                match pairs.direction(g.view(), LbfgsH0::Scale(h0)) {
+                    Ok(d) => d,
+                    Err(_) => {
+                        pairs.clear();
+                        steep.clone()
+                    }
+                }
+            };
+            let slope = direction
+                .iter()
+                .zip(g.iter())
+                .map(|(a, b)| a * b)
+                .sum::<f64>();
+            if !(slope.is_finite() && slope < 0.0) {
+                pairs.clear();
+                direction = steep;
+            }
+            let step = atom_scale(&direction, CAP, pairs.is_empty());
+            let trial = &x + &step;
+            let (f2, g2) = eval(trial.view());
+            if !f2.is_finite() || g2.iter().any(|v| !v.is_finite()) {
+                break;
+            }
+            let s = &trial - &x;
+            let y = &g2 - &g;
+            h0 = lbfgs_bb2_inverse_scale(s.view(), y.view(), h0);
+            let _ = pairs.push_damped_initial(
+                s.view(),
+                y.view(),
+                POWELL_CURVATURE_FRACTION,
+                EON_INVERSE_CURVATURE,
+            );
+            x = trial;
+            f = f2;
+            g = g2;
+        }
+        let ms = t0.elapsed().as_secs_f64() * 1e3;
+        times.push(ms);
+        if rep + 1 == REPEATS {
+            row = Row {
+                evals: calls,
+                ms: 0.0,
+                g: ginf(&g),
+                f,
+            };
+        }
+    }
+    row.ms = median(times);
+    row
+}
+
 fn print_row(problem: &str, arm: &str, row: &Row) {
     println!(
         "| {problem} | {arm} | {:>6} | {:>10.3} | {:>9.2e} | {:>14.6e} |",
@@ -291,4 +404,24 @@ fn main() {
         "capped session",
         &time_session(&x0, true, 0.01, &fg),
     );
+    if std::env::var("RGMIN_POWELL_ARM").ok().as_deref() == Some("1") {
+        for (label, x0, fg) in [
+            (
+                "Rosenbrock 2",
+                rosenbrock_start(2),
+                rosenbrock as fn(ArrayView1<f64>) -> (f64, Array1<f64>),
+            ),
+            ("Rosenbrock 10", rosenbrock_start(10), rosenbrock),
+            ("Rosenbrock 100", rosenbrock_start(100), rosenbrock),
+            ("LJ7", grid_start(7), lennard_jones),
+            ("LJ13", grid_start(13), lennard_jones),
+            ("LJ38", grid_start(38), lennard_jones),
+        ] {
+            let fg_ref: &Force = &fg;
+            print_row(label, "powell damped", &time_powell(&x0, fg_ref));
+        }
+        let (x0, cell) = read_con("morse_pos_0000.con");
+        let fg = move |x: ArrayView1<f64>| morse(cell, x);
+        print_row("Morse Pt256", "powell damped", &time_powell(&x0, &fg));
+    }
 }
