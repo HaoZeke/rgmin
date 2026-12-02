@@ -1,4 +1,10 @@
 //! Nonlinear CG: conjugacy coefficient and restart.
+//!
+//! [`nlcg::lammps_line`] searches a direction. It does not read conjugacy state,
+//! and no default solver calls it.
+
+/// Quadratic, backtrack, and forcezero searches.
+pub mod lammps_line;
 
 use ndarray::ArrayView1;
 
