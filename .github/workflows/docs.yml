@@ -34,7 +34,10 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - run: sudo apt-get install -y emacs-nox
+      - name: Install Emacs for Org export
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y emacs-nox
       - name: Export the org sources to reStructuredText
         run: emacs --batch -l export.el
         working-directory: docs
