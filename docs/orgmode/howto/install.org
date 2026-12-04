@@ -4,9 +4,17 @@
 
 * Install rgmin
 
+# The paragraph is one cogapp block, so the comment lines do not split it.
+# [[[cog
+# import rgmin_version as v
+# cog.outl(f"rgmin {v.VERSION} is a Rust crate with a C ABI.")
+# cog.outl("It needs Rust 1.88 or newer, the ~rust-version~ in ~Cargo.toml~.")
+# cog.outl("This page covers the crate, the C library from cargo-c or Meson, the two Python packages and the LAMMPS plugin.")
+# ]]]
 rgmin 0.10.0 is a Rust crate with a C ABI.
 It needs Rust 1.88 or newer, the ~rust-version~ in ~Cargo.toml~.
 This page covers the crate, the C library from cargo-c or Meson, the two Python packages and the LAMMPS plugin.
+# [[[end]]]
 
 ** From crates.io
 
