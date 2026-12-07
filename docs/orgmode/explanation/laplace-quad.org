@@ -8,7 +8,8 @@ baseline \(\ln Z_{\mathrm{Lap}} = \frac{d}{2}\ln(2\pi) - \frac{1}{2}\ln\det H_{\
 and computing the non-Gaussian correction \(\ln C_{\mathrm{dyn}} = \ln(Z / Z_{\mathrm{Lap}})\)
 through three self-diagnosing tiers:
 
-1. *Tier 1*: 1D Split-Laplace core (\(\pm 6\sigma\) Gauss–Legendre with optional
+1. *Tier 1*: 1D Split-Laplace core (\(\pm c\sigma\) Gauss–Legendre with
+   \(c = \sqrt{-2\ln\mathrm{tol}}\), adaptive order doubling, and optional
    interior breakpoints) plus arctan far tails, or \(d \ge 2\) Rue (2009) INLA
    Central Composite Design (CCD) quadrature in standardized eigen-coordinates.
 2. *Tier 2*: Multivariate Student-\(t_\nu\) PSIS-Laplace with Zhang & Stephens

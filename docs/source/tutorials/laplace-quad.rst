@@ -8,7 +8,8 @@ information :math:`H_{\mathrm{MAP}} = -\nabla^2 \ell(x_{\mathrm{MAP}})`.
 It combines three self-diagnosing tiers:
 
 1. **Tier 1 (Deterministic Laplace quadrature)**: 1D Split-Laplace core
-   (:math:`\pm 6\sigma` linear Gauss–Legendre plus arctan far tails) or
+   (:math:`\pm c\sigma` with :math:`c = \sqrt{-2\ln\mathrm{tol}}` adaptive
+   Gauss–Legendre plus arctan far tails) or
    multidimensional Rue (2009) INLA Central Composite Design (CCD) quadrature.
 2. **Tier 2 (PSIS-Laplace)**: multivariate Student-:math:`t_\nu` importance
    sampling with Zhang & Stephens (2009) / Vehtari et al. (2024) Generalized

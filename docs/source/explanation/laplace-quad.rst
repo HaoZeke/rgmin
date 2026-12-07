@@ -48,11 +48,12 @@ Tier 1: Split-Laplace (1D) and Rue INLA CCD (:math:`d \ge 2`)
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
 * For :math:`d = 1`, the domain is partitioned into a linear Gauss–Legendre
-  core on :math:`[x_{\mathrm{MAP}} - 6\sigma, x_{\mathrm{MAP}} + 6\sigma]`
-  (respecting optional interior seams ``breakpoints_1d`` such as barrier tops)
-  and arctan-mapped outer tails :math:`x = x_{\mathrm{MAP}} + \sigma \tan u`.
-  Comparing 12-node and 24-node rules per sub-interval gives an immediate
-  deterministic refinement gap :math:`|\ln C_{24} - \ln C_{12}|`.
+  core on :math:`[x_{\mathrm{MAP}} - c\sigma, x_{\mathrm{MAP}} + c\sigma]`
+  with :math:`c = \sqrt{-2\ln\mathrm{tol}}` (respecting optional interior seams
+  ``breakpoints_1d`` such as barrier tops) and arctan-mapped outer tails
+  :math:`x = x_{\mathrm{MAP}} + \sigma \tan u`. Adaptive Gauss–Legendre order
+  doubling from ``gl_initial_order`` up to ``gl_max_order`` certifies the
+  deterministic refinement gap :math:`|\ln C_{2m} - \ln C_m|`.
 * For :math:`d \ge 2`, eigen-standardized coordinates
   :math:`x = x_{\mathrm{MAP}} + U \Lambda^{-1/2} z` define a moment-matched
   Rue et al. (2009, §6.5) Central Composite Design (CCD) rule combining
