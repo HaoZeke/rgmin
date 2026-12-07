@@ -13,6 +13,12 @@ extensions = [
     "sphinx.ext.intersphinx",
 ]
 try:
+    import sphinx_sitemap  # noqa: F401
+
+    extensions.append("sphinx_sitemap")
+except ImportError:
+    pass
+try:
     import sphinxcontrib_rust  # noqa: F401
     import sphinx_rustdoc_postprocess  # noqa: F401
 
@@ -51,6 +57,9 @@ Rust API
 
 html_theme = "shibuya"
 html_static_path = ["_static"]
+html_extra_path = ["_extra"]
+html_baseurl = "https://omnipotentrpc.github.io/rgmin/"
+sitemap_url_scheme = "{link}"
 
 html_theme_options = {
     "github_url": "https://github.com/OmniPotentRPC/rgmin",
