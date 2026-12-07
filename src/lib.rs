@@ -40,6 +40,9 @@ pub mod nlcg;
 /// Complex-contour inverse Laplace transforms (fixed-Talbot and Weeks/Laguerre)
 /// and orthonormal Laguerre series evaluation.
 pub mod inverse_laplace;
+/// Multidimensional Laplace-anchored integration: Split-Laplace / Rue INLA CCD,
+/// Pareto-Smoothed Importance Sampling (PSIS), and Neal slice MCMC + Meng–Wong bridge sampling.
+pub mod laplace_quad;
 
 mod accept;
 mod adam;

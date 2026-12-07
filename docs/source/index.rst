@@ -75,6 +75,7 @@ That installs the 0.9 release on Rust 1.88 or newer.
    tutorials/eigenpairs
    tutorials/python
    tutorials/manifold-fit
+   tutorials/laplace-quad
    tutorials/migration
    tutorials/relax-morse
 
@@ -128,6 +129,7 @@ That installs the 0.9 release on Rust 1.88 or newer.
    explanation/simd
    explanation/precon
    explanation/product-manifold
+   explanation/laplace-quad
 
 .. toctree::
    :maxdepth: 2
