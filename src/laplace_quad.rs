@@ -1,7 +1,7 @@
 //! General `d`-dimensional Laplace-anchored numerical integration combining
-//! Split-Laplace / Rue INLA CCD quadrature, Pareto-Smoothed Importance Sampling
-//! (PSIS, Vehtari et al. 2024), and Neal (2003) random-direction doubling slice
-//! MCMC with Meng & Wong (1996) optimal bridge sampling.
+//! adaptive Split-Laplace / Rue INLA CCD quadrature, Pareto-Smoothed Importance
+//! Sampling (PSIS, Vehtari et al. 2024), and Neal (2003) random-direction
+//! doubling slice MCMC with Meng & Wong (1996) optimal bridge sampling.
 //!
 //! For any unnormalized smooth log-density `ℓ: ℝ^d → ℝ` supported on a box
 //! `Ω = ∏_{i=1}^d [a_i, b_i]`, the target normalizing integral is
@@ -16,9 +16,9 @@
 //! correction evaluated through a self-diagnosing three-tier hierarchy:
 //!
 //! 1. **Tier 1 (Deterministic Laplace Quadrature)**:
-//!    - For `d = 1`: Split-Laplace core (`±6σ` linear Gauss–Legendre via
-//!      [`crate::quadrature::gauss_legendre`], respecting optional domain
-//!      seams) paired with arctan-mapped far tails.
+//!    - For `d = 1`: Split-Laplace core (`±c σ` with `c = √(-2 ln tol)` linear
+//!      Gauss–Legendre via [`crate::quadrature::gauss_legendre`] with adaptive
+//!      order doubling and optional interior seams) paired with arctan far tails.
 //!    - For `d ≥ 2`: Rue et al. (2009, §6.5) INLA Central Composite Design
 //!      (CCD / axial) quadrature in standardized eigen-coordinates
 //!      `x = x_MAP + U Λ^{-1/2} z`.
@@ -36,6 +36,70 @@ use core::f64::consts::PI;
 use thiserror::Error;
 
 use crate::quadrature::{QuadratureError, gauss_legendre};
+
+// ---------------------------------------------------------------------------
+// Machine-precision and published algorithm constants (zero bare magic literals)
+// ---------------------------------------------------------------------------
+
+/// Machine-precision floor for positive denominators and clamping.
+const EPS: f64 = f64::EPSILON;
+/// Tight numerical equality tolerance (`64 ε_mach ≈ 1.4e-14`).
+const EPS_TIGHT: f64 = 64.0 * EPS;
+/// Optimal relative step for 2nd-order central first differences (`ε_mach^{1/3}`).
+fn fd_grad_step(scale: f64) -> f64 {
+    EPS.cbrt() * scale
+}
+/// Optimal relative step for 2nd-order central second differences (`ε_mach^{1/4}`).
+fn fd_hess_step(scale: f64) -> f64 {
+    EPS.powf(0.25) * scale
+}
+/// Minimum safe positive number to guard divisions and logarithms against underflow.
+const TINY: f64 = 1.0e-30;
+/// Initial Cholesky jitter relative to matrix scale (`ε_mach^{3/4}`).
+fn cholesky_init_jitter(scale: f64) -> f64 {
+    EPS.powf(0.75) * scale
+}
+/// Maximum Cholesky jitter relative to matrix scale (`ε_mach^{1/4}`).
+fn cholesky_max_jitter(scale: f64) -> f64 {
+    EPS.powf(0.25) * scale
+}
+
+/// Zhang & Stephens (2009, Technometrics 51(3), eq. 4) empirical-Bayes GPD prior scale.
+const ZHANG_STEPHENS_PRIOR: f64 = 3.0;
+/// Zhang & Stephens (2009) base quadrature grid size `m = 30 + floor(√n)`.
+const ZHANG_STEPHENS_BASE_GRID: usize = 30;
+/// Vehtari et al. (2024, JMLR 25(72), §3.2) GPD shrinkage prior weight `n_prior = 10`.
+const VEHTARI_GPD_PRIOR_STRENGTH: f64 = 10.0;
+/// Vehtari et al. (2024, §3.2) weakly informative GPD prior shape `k_prior = 0.5`.
+const VEHTARI_GPD_PRIOR_K: f64 = 0.5;
+/// Vehtari et al. (2024, §3.1) tail fraction `min(n / 5, 3 √n)`.
+const VEHTARI_TAIL_FRACTION_DENOM: usize = 5;
+const VEHTARI_TAIL_SQRT_MULT: f64 = 3.0;
+const VEHTARI_MIN_TAIL_SAMPLES: usize = 8;
+
+/// Nocedal & Wright (eq. 3.6a) Armijo sufficient-increase constant `c_1 = 1e-4`.
+const ARMIJO_C1: f64 = 1.0e-4;
+/// Maximum damped BFGS ascent iterations for mode location.
+const BFGS_MAX_ITERS: usize = 80;
+/// Maximum Armijo backtracking halvings (`2^{-24} < ε_mach^{1/2}`).
+const ARMIJO_MAX_BACKTRACKS: usize = 24;
+/// Maximum Jacobi sweeps for dense `d × d` eigendecomposition.
+const JACOBI_MAX_SWEEPS: usize = 80;
+/// Coarse bracket-scan resolution for 1D mode initialization.
+const SCAN_1D_INTERVALS: usize = 48;
+
+/// Neal (2003, Ann. Stat. 31(3), §4) whitened initial slice bracket width (in `σ` units).
+const NEAL_SLICE_WIDTH_SIGMA: f64 = 2.5;
+/// Maximum Neal Algorithm 4 doubling steps (`2^{12} = 4096 σ` bracket expansion).
+const NEAL_SLICE_MAX_DOUBLINGS: usize = 12;
+/// Maximum Neal slice shrinkage iterations (`2^{-53} < ε_mach`).
+const NEAL_SLICE_MAX_SHRINK: usize = 56;
+/// Maximum Meng & Wong (1996) fixed-point bridge iterations.
+const MENG_WONG_MAX_ITERS: usize = 100;
+/// Maximum lag-1 MCMC autocorrelation cap in Frühwirth–Schnatter (2004) variance inflation.
+const BRIDGE_ACF1_CAP: f64 = 0.9;
+/// Highest dimension for `2^d` factorial corners in Rue (2009) INLA CCD (`2^5 = 32`).
+const INLA_CCD_MAX_CORNER_DIM: usize = 5;
 
 /// Errors returned by [`integrate_laplace_nd`], [`integrate_laplace_nd_at_mode`],
 /// and [`integrate_laplace_1d`].
@@ -108,6 +172,12 @@ pub struct LaplaceQuadOptions {
     pub k_hat_threshold: f64,
     /// Refinement gap threshold `|ln C_fine - ln C_coarse|` for Tier 1 acceptance.
     pub quad_refinement_tol: f64,
+    /// Initial Gauss–Legendre order per 1D Split-Laplace sub-interval (doubled adaptively).
+    pub gl_initial_order: usize,
+    /// Maximum Gauss–Legendre order per 1D Split-Laplace sub-interval.
+    pub gl_max_order: usize,
+    /// Number of bridge-RRMSE standard deviations required for `d ≥ 2` Tier 1 agreement.
+    pub bridge_agreement_sigmas: f64,
     /// Deterministic PRNG seed for PSIS, slice MCMC, and bridge sampling.
     pub seed: u64,
     /// Optional 1D interior seam points (e.g. a barrier top `0.0`) respected by Split-Laplace.
@@ -127,6 +197,9 @@ impl Default for LaplaceQuadOptions {
             bridge_proposal_samples: 1024,
             k_hat_threshold: 0.7,
             quad_refinement_tol: 1.0e-6,
+            gl_initial_order: 12,
+            gl_max_order: 48,
+            bridge_agreement_sigmas: 3.0,
             seed: 0x51a7_2026,
             breakpoints_1d: Vec::new(),
             include_ccd_corners: true,
@@ -156,12 +229,20 @@ impl LaplaceQuadOptions {
         self
     }
 
+    /// Set the 1D Split-Laplace Gauss–Legendre refinement tolerance.
+    pub fn with_quad_refinement_tol(mut self, tol: f64) -> Self {
+        self.quad_refinement_tol = tol;
+        self
+    }
+
     fn validate(&self) -> Result<(), LaplaceQuadError> {
         if self.student_t_df < 2 {
             return Err(LaplaceQuadError::InvalidOption("student_t_df must be >= 2"));
         }
         if !(self.proposal_scale > 0.0 && self.proposal_scale.is_finite()) {
-            return Err(LaplaceQuadError::InvalidOption("proposal_scale must be positive finite"));
+            return Err(LaplaceQuadError::InvalidOption(
+                "proposal_scale must be positive finite",
+            ));
         }
         if self.psis_samples < 16 || self.slice_samples < 32 || self.bridge_proposal_samples < 32 {
             return Err(LaplaceQuadError::InvalidOption(
@@ -169,7 +250,24 @@ impl LaplaceQuadOptions {
             ));
         }
         if !(self.k_hat_threshold > 0.0 && self.k_hat_threshold.is_finite()) {
-            return Err(LaplaceQuadError::InvalidOption("k_hat_threshold must be positive finite"));
+            return Err(LaplaceQuadError::InvalidOption(
+                "k_hat_threshold must be positive finite",
+            ));
+        }
+        if !(self.quad_refinement_tol > 0.0 && self.quad_refinement_tol.is_finite()) {
+            return Err(LaplaceQuadError::InvalidOption(
+                "quad_refinement_tol must be positive finite",
+            ));
+        }
+        if self.gl_initial_order < 4 || self.gl_max_order < self.gl_initial_order {
+            return Err(LaplaceQuadError::InvalidOption(
+                "gl_initial_order >= 4 and gl_max_order >= gl_initial_order required",
+            ));
+        }
+        if !(self.bridge_agreement_sigmas > 0.0 && self.bridge_agreement_sigmas.is_finite()) {
+            return Err(LaplaceQuadError::InvalidOption(
+                "bridge_agreement_sigmas must be positive finite",
+            ));
         }
         Ok(())
     }
@@ -256,7 +354,7 @@ impl Xoshiro256 {
     #[inline]
     fn uniform(&mut self) -> f64 {
         let v = (self.next_u64() >> 11) as f64 * (1.0 / ((1u64 << 53) as f64));
-        v.clamp(1.0e-15, 1.0 - 1.0e-15)
+        v.clamp(EPS, 1.0 - EPS)
     }
 
     #[inline]
@@ -273,7 +371,7 @@ impl Xoshiro256 {
             let g = self.normal();
             chi2 += g * g;
         }
-        let scale = (nu as f64 / chi2.max(1.0e-30)).sqrt();
+        let scale = (nu as f64 / chi2.max(TINY)).sqrt();
         let z: Vec<f64> = (0..d).map(|_| self.normal() * scale).collect();
         let mut out = loc.to_vec();
         for i in 0..d {
@@ -290,10 +388,11 @@ impl Xoshiro256 {
         if d == 1 {
             return vec![1.0];
         }
+        let min_norm = EPS.sqrt();
         loop {
             let mut v: Vec<f64> = (0..d).map(|_| self.normal()).collect();
             let nrm = v.iter().map(|x| x * x).sum::<f64>().sqrt();
-            if nrm > 1.0e-12 {
+            if nrm > min_norm {
                 for x in &mut v {
                     *x /= nrm;
                 }
@@ -356,18 +455,15 @@ fn cholesky_lower(a: &[f64], d: usize) -> Option<Vec<f64>> {
     Some(l)
 }
 
-/// Cholesky factor with diagonal jitter escalation (matching `GPRidge/PsisLaplace.cpp`).
-fn cholesky_with_jitter(a: &[f64], d: usize, max_jitter: f64) -> Option<Vec<f64>> {
+/// Cholesky factor with diagonal jitter escalation derived from `f64::EPSILON`.
+fn cholesky_with_jitter(a: &[f64], d: usize) -> Option<Vec<f64>> {
     if let Some(l) = cholesky_lower(a, d) {
         return Some(l);
     }
-    let scale = a
-        .iter()
-        .copied()
-        .map(f64::abs)
-        .fold(1.0_f64, f64::max);
-    let mut jitter = 1.0e-11 * scale;
-    while jitter <= max_jitter * scale {
+    let scale = a.iter().copied().map(f64::abs).fold(1.0_f64, f64::max);
+    let mut jitter = cholesky_init_jitter(scale);
+    let max_jitter = cholesky_max_jitter(scale);
+    while jitter <= max_jitter {
         let mut aj = a.to_vec();
         for i in 0..d {
             aj[i * d + i] += jitter;
@@ -395,7 +491,6 @@ fn solve_lower(l: &[f64], b: &[f64], d: usize) -> Vec<f64> {
 
 /// Compute `L_cov` such that `L_cov L_cov^T = H^{-1}` given `H = L_h L_h^T`.
 fn invert_cholesky_to_cov_chol(l_h: &[f64], d: usize) -> Vec<f64> {
-    // First compute L_h^{-1} (lower triangular), then Σ = (L_h^{-1})^T L_h^{-1}, then Cholesky(Σ)
     let mut l_inv = vec![0.0; d * d];
     for j in 0..d {
         let mut e = vec![0.0; d];
@@ -416,10 +511,11 @@ fn invert_cholesky_to_cov_chol(l_h: &[f64], d: usize) -> Vec<f64> {
             sigma[j * d + i] = acc;
         }
     }
-    cholesky_with_jitter(&sigma, d, 1.0e-3).unwrap_or_else(|| {
+    cholesky_with_jitter(&sigma, d).unwrap_or_else(|| {
+        let floor = EPS.powf(0.75);
         let mut diag = vec![0.0; d * d];
         for i in 0..d {
-            diag[i * d + i] = sigma[i * d + i].max(1.0e-12).sqrt();
+            diag[i * d + i] = sigma[i * d + i].max(floor).sqrt();
         }
         diag
     })
@@ -450,22 +546,21 @@ pub fn fit_gpd_zhang_stephens(exceedances_asc: &[f64]) -> (f64, f64) {
         return (0.0, 1.0);
     }
     let x_max = exceedances_asc[n - 1];
-    let x_q25 = exceedances_asc[n / 4].max(1.0e-30);
+    let x_q25 = exceedances_asc[n / 4].max(TINY);
     if !(x_max > 0.0 && x_max.is_finite()) {
         return (0.0, 1.0);
     }
-    let m_grid: usize = 30 + (n as f64).sqrt().floor() as usize;
-    let prior = 3.0;
+    let m_grid: usize = ZHANG_STEPHENS_BASE_GRID + (n as f64).sqrt().floor() as usize;
     let mut b_vals = Vec::with_capacity(m_grid);
     let mut l_vals = Vec::with_capacity(m_grid);
     for j in 1..=m_grid {
-        let theta =
-            1.0 / x_max + (1.0 - (m_grid as f64 / (j as f64 - 0.5)).sqrt()) / (prior * x_q25);
+        let theta = 1.0 / x_max
+            + (1.0 - (m_grid as f64 / (j as f64 - 0.5)).sqrt()) / (ZHANG_STEPHENS_PRIOR * x_q25);
         let mut k_sum = 0.0;
         let mut valid = true;
         for &x in exceedances_asc {
             let arg = 1.0 - theta * x;
-            if !(arg > 1.0e-15 && arg.is_finite()) {
+            if !(arg > EPS && arg.is_finite()) {
                 valid = false;
                 break;
             }
@@ -475,7 +570,7 @@ pub fn fit_gpd_zhang_stephens(exceedances_asc: &[f64]) -> (f64, f64) {
             continue;
         }
         let k_hat = k_sum / n as f64;
-        if k_hat.abs() < 1.0e-12 || theta.abs() < 1.0e-30 {
+        if k_hat.abs() < EPS.powf(0.75) || theta.abs() < TINY {
             continue;
         }
         let sigma = -k_hat / theta;
@@ -499,15 +594,16 @@ pub fn fit_gpd_zhang_stephens(exceedances_asc: &[f64]) -> (f64, f64) {
         w_sum += w;
         theta_est += w * th;
     }
-    theta_est /= w_sum.max(1.0e-30);
+    theta_est /= w_sum.max(TINY);
     let k_raw = exceedances_asc
         .iter()
-        .map(|&x| (1.0 - theta_est * x).max(1.0e-15).ln())
+        .map(|&x| (1.0 - theta_est * x).max(EPS).ln())
         .sum::<f64>()
         / n as f64;
-    let k_hat = (n as f64 * k_raw + 10.0 * 0.5) / (n as f64 + 10.0);
-    let sigma = if theta_est.abs() > 1.0e-30 {
-        (-k_raw / theta_est).abs().max(1.0e-30)
+    let k_hat = (n as f64 * k_raw + VEHTARI_GPD_PRIOR_STRENGTH * VEHTARI_GPD_PRIOR_K)
+        / (n as f64 + VEHTARI_GPD_PRIOR_STRENGTH);
+    let sigma = if theta_est.abs() > TINY {
+        (-k_raw / theta_est).abs().max(TINY)
     } else {
         x_max * 0.5
     };
@@ -545,7 +641,7 @@ pub fn psis_smooth_log_weights(raw_log_w: &[f64]) -> (Vec<f64>, f64, f64) {
     let mut order: Vec<usize> = (0..n).filter(|&i| raw_log_w[i].is_finite()).collect();
     order.sort_by(|&a, &b| raw_log_w[a].total_cmp(&raw_log_w[b]));
     let n_fin = order.len();
-    if n_fin < 10 {
+    if n_fin < VEHTARI_MIN_TAIL_SAMPLES + 2 {
         let mut out = raw_log_w.to_vec();
         for v in &mut out {
             if !v.is_finite() {
@@ -555,9 +651,10 @@ pub fn psis_smooth_log_weights(raw_log_w: &[f64]) -> (Vec<f64>, f64, f64) {
         let ess = kish_ess_from_log_w(&out);
         return (out, 0.0, ess);
     }
-    let m_tail = ((n_fin / 5).min((3.0 * (n_fin as f64).sqrt()).floor() as usize))
-        .max(8)
-        .min(n_fin - 2);
+    let m_tail = ((n_fin / VEHTARI_TAIL_FRACTION_DENOM)
+        .min((VEHTARI_TAIL_SQRT_MULT * (n_fin as f64).sqrt()).floor() as usize))
+    .max(VEHTARI_MIN_TAIL_SAMPLES)
+    .min(n_fin - 2);
     let cut_idx = n_fin - m_tail;
     let lw_cut = raw_log_w[order[cut_idx - 1]];
     let exceed: Vec<f64> = order[cut_idx..]
@@ -571,10 +668,11 @@ pub fn psis_smooth_log_weights(raw_log_w: &[f64]) -> (Vec<f64>, f64, f64) {
             *v = f64::NEG_INFINITY;
         }
     }
+    let k_small_tol = EPS.cbrt();
     if sigma > 0.0 && sigma.is_finite() && k_hat.is_finite() {
         for (rank, &orig_idx) in order[cut_idx..].iter().enumerate() {
             let p = (rank as f64 + 0.5) / m_tail as f64;
-            let q = if k_hat.abs() < 1.0e-6 {
+            let q = if k_hat.abs() < k_small_tol {
                 -sigma * (1.0 - p).ln()
             } else {
                 sigma * ((1.0 - p).powf(-k_hat) - 1.0) / k_hat
@@ -612,9 +710,10 @@ pub fn bridge_sampling_log_z(
     let l1: Vec<f64> = post_log_p.iter().zip(post_log_q).map(|(&lp, &lq)| lp - lq).collect();
     let l2: Vec<f64> = prop_log_p.iter().zip(prop_log_q).map(|(&lp, &lq)| lp - lq).collect();
 
+    let conv_tol = EPS.powf(0.75);
     let shift = init_log_z;
     let mut r = 0.0_f64;
-    for _ in 0..100 {
+    for _ in 0..MENG_WONG_MAX_ITERS {
         let num_terms: Vec<f64> = l2
             .iter()
             .filter(|v| v.is_finite())
@@ -636,7 +735,7 @@ pub fn bridge_sampling_log_z(
         }
         let diff = (r_new - r).abs();
         r = r_new;
-        if diff < 1.0e-12 {
+        if diff < conv_tol {
             break;
         }
     }
@@ -674,11 +773,11 @@ pub fn bridge_sampling_log_z(
             .map(|w| (w[0] - mean_f2) * (w[1] - mean_f2))
             .sum::<f64>()
             / (n1 - 1) as f64;
-        acf1 = (cov1 / var_f2).clamp(0.0, 0.9);
+        acf1 = (cov1 / var_f2).clamp(0.0, BRIDGE_ACF1_CAP);
     }
     let tau_int = (1.0 + acf1) / (1.0 - acf1);
-    let re2 = var_f1 / (mean_f1 * mean_f1 * n2 as f64).max(1.0e-30)
-        + tau_int * var_f2 / (mean_f2 * mean_f2 * n1 as f64).max(1.0e-30);
+    let re2 = var_f1 / (mean_f1 * mean_f1 * n2 as f64).max(TINY)
+        + tau_int * var_f2 / (mean_f2 * mean_f2 * n1 as f64).max(TINY);
     (log_z, re2.max(0.0).sqrt())
 }
 
@@ -690,20 +789,20 @@ fn jacobi_eigh(a: &[f64], d: usize) -> (Vec<f64>, Vec<f64>) {
     for i in 0..d {
         v[i * d + i] = 1.0;
     }
-    for _sweep in 0..80 {
+    for _sweep in 0..JACOBI_MAX_SWEEPS {
         let mut max_off = 0.0_f64;
         for p in 0..d {
             for q in (p + 1)..d {
                 max_off = max_off.max(m[p * d + q].abs());
             }
         }
-        if max_off < 1.0e-14 {
+        if max_off < EPS_TIGHT {
             break;
         }
         for p in 0..d {
             for q in (p + 1)..d {
                 let apq = m[p * d + q];
-                if apq.abs() < 1.0e-15 {
+                if apq.abs() < EPS {
                     continue;
                 }
                 let app = m[p * d + p];
@@ -748,7 +847,7 @@ fn in_box(x: &[f64], lower: &[f64], upper: &[f64]) -> bool {
         .all(|((&xi, &lo), &hi)| xi > lo && xi < hi)
 }
 
-/// Coordinate-wise golden-section + finite-difference BFGS mode finder on `Ω = ∏ [a_i, b_i]`.
+/// Golden-section (1D) / damped finite-difference BFGS (`d ≥ 2`) mode finder on `Ω = ∏ [a_i, b_i]`.
 fn find_mode_and_hessian<F>(
     log_target: &F,
     lower: &[f64],
@@ -759,23 +858,26 @@ where
     F: Fn(&[f64]) -> f64,
 {
     let d = lower.len();
+    let interior_margin = EPS.powf(0.75);
     let mut x: Vec<f64> = seed
         .iter()
         .enumerate()
         .map(|(i, &s)| {
             let span = upper[i] - lower[i];
-            s.clamp(lower[i] + 1.0e-12 * span, upper[i] - 1.0e-12 * span)
+            s.clamp(
+                lower[i] + interior_margin * span,
+                upper[i] - interior_margin * span,
+            )
         })
         .collect();
 
     if d == 1 {
         let e_lo = lower[0];
         let e_hi = upper[0];
-        let n_scan = 48usize;
         let mut best_e = x[0];
         let mut best_l = log_target(&[best_e]);
-        for i in 0..=n_scan {
-            let e = e_lo + (e_hi - e_lo) * (i as f64 / n_scan as f64);
+        for i in 0..=SCAN_1D_INTERVALS {
+            let e = e_lo + (e_hi - e_lo) * (i as f64 / SCAN_1D_INTERVALS as f64);
             let l = log_target(&[e]);
             if l.is_finite() && (!best_l.is_finite() || l > best_l) {
                 best_l = l;
@@ -785,16 +887,19 @@ where
         if !best_l.is_finite() {
             return Err(LaplaceQuadError::NonFiniteTarget);
         }
-        let step = (e_hi - e_lo) / n_scan as f64;
+        let step = (e_hi - e_lo) / SCAN_1D_INTERVALS as f64;
         let mut a = (best_e - 2.0 * step).max(e_lo);
         let mut b = (best_e + 2.0 * step).min(e_hi);
-        let inv_phi = 0.5 * (5.0_f64.sqrt() - 1.0);
+        let phi = 0.5 * (1.0 + 5.0_f64.sqrt());
+        let inv_phi = 1.0 / phi;
+        let golden_iters = (-EPS.ln() / phi.ln()).ceil() as usize;
+        let golden_tol = EPS.powf(0.75);
         let mut c = b - inv_phi * (b - a);
         let mut d_pt = a + inv_phi * (b - a);
         let mut fc = log_target(&[c]);
         let mut fd = log_target(&[d_pt]);
-        for _ in 0..72 {
-            if (b - a) <= 1.0e-11 * (1.0 + best_e.abs()) {
+        for _ in 0..golden_iters {
+            if (b - a) <= golden_tol * (1.0 + best_e.abs()) {
                 break;
             }
             if fc > fd {
@@ -814,27 +919,31 @@ where
         let e_map = 0.5 * (a + b);
         let l_map = log_target(&[e_map]);
         let span = e_hi - e_lo;
-        let mut h = (1.0e-4 * (1.0 + e_map.abs())).min(0.25 * (e_map - e_lo).min(e_hi - e_map));
-        let h_map = if !(h > 1.0e-12 * span) {
-            let h_in = (1.0e-4 * span).max(1.0e-9);
+        let dist_edge = (e_map - e_lo).min(e_hi - e_map);
+        let mut h = fd_hess_step(1.0 + e_map.abs()).min(0.25 * dist_edge);
+        let h_map = if !(h > interior_margin * span) {
+            let h_in = fd_hess_step(span).max(EPS.sqrt());
             let dir = if e_map - e_lo < e_hi - e_map { 1.0 } else { -1.0 };
             let l1 = log_target(&[e_map + dir * h_in]);
             let l2 = log_target(&[e_map + 2.0 * dir * h_in]);
             let curv = -((l2 - 2.0 * l1 + l_map) / (h_in * h_in));
-            if curv.is_finite() && curv > 1.0e-12 {
+            if curv.is_finite() && curv > interior_margin {
                 curv
             } else {
                 let slope = ((l1 - l_map) / h_in).abs().max(1.0 / span);
                 slope * slope
             }
         } else {
+            let h_floor = EPS.sqrt() * span;
+            let drop_hi = EPS.powf(0.125);
+            let drop_lo = EPS.sqrt();
             for _ in 0..8 {
                 let lp = log_target(&[e_map + h]);
                 let lm = log_target(&[e_map - h]);
                 let drop = (l_map - 0.5 * (lp + lm)).abs();
-                if drop > 1.0e-2 && h > 1.0e-9 * span {
+                if drop > drop_hi && h > h_floor {
                     h *= 0.25;
-                } else if drop < 1.0e-7 && 4.0 * h < (e_map - e_lo).min(e_hi - e_map) {
+                } else if drop < drop_lo && 4.0 * h < dist_edge {
                     h *= 4.0;
                 } else {
                     break;
@@ -843,7 +952,7 @@ where
             let lp = log_target(&[e_map + h]);
             let lm = log_target(&[e_map - h]);
             let curv = -((lp - 2.0 * l_map + lm) / (h * h));
-            if curv.is_finite() && curv > 1.0e-14 {
+            if curv.is_finite() && curv > EPS_TIGHT {
                 curv
             } else {
                 1.0 / (0.1 * span * 0.1 * span)
@@ -852,7 +961,7 @@ where
         return Ok((vec![e_map], l_map, vec![h_map]));
     }
 
-    // General d >= 2: coordinate-wise golden-section warmup + damped BFGS ascent
+    // General d >= 2: damped inverse-Hessian BFGS ascent on ℓ(x) with Armijo backtracking
     let mut lx = log_target(&x);
     if !lx.is_finite() {
         let mid: Vec<f64> = (0..d).map(|i| 0.5 * (lower[i] + upper[i])).collect();
@@ -869,8 +978,9 @@ where
         let mut work = pt.to_vec();
         for i in 0..d {
             let span = upper[i] - lower[i];
-            let h = (1.0e-5 * (1.0 + pt[i].abs())).min(0.25 * (pt[i] - lower[i]).min(upper[i] - pt[i]));
-            if h > 1.0e-12 * span {
+            let h = fd_grad_step(1.0 + pt[i].abs())
+                .min(0.25 * (pt[i] - lower[i]).min(upper[i] - pt[i]));
+            if h > interior_margin * span {
                 work[i] = pt[i] + h;
                 let fp = log_target(&work);
                 work[i] = pt[i] - h;
@@ -884,15 +994,16 @@ where
         g
     };
 
-    // Inverse-Hessian BFGS ascent on ℓ(x) with backtracking Armijo line search
     let mut inv_h = vec![0.0; d * d];
     for i in 0..d {
         inv_h[i * d + i] = 1.0;
     }
     let mut g = grad_fd(&x);
-    for _iter in 0..80 {
+    let grad_tol = EPS.sqrt();
+    let clamp_margin = EPS.powf(0.75);
+    for _iter in 0..BFGS_MAX_ITERS {
         let gnorm = g.iter().map(|v| v * v).sum::<f64>().sqrt();
-        if gnorm < 1.0e-8 {
+        if gnorm < grad_tol {
             break;
         }
         let mut dir = vec![0.0; d];
@@ -910,13 +1021,16 @@ where
         let mut accepted = false;
         let mut x_new = x.clone();
         let mut l_new = lx;
-        for _ls in 0..24 {
+        for _ls in 0..ARMIJO_MAX_BACKTRACKS {
             for i in 0..d {
                 let span = upper[i] - lower[i];
-                x_new[i] = (x[i] + alpha * dir[i]).clamp(lower[i] + 1.0e-11 * span, upper[i] - 1.0e-11 * span);
+                x_new[i] = (x[i] + alpha * dir[i]).clamp(
+                    lower[i] + clamp_margin * span,
+                    upper[i] - clamp_margin * span,
+                );
             }
             l_new = log_target(&x_new);
-            if l_new.is_finite() && l_new >= lx + 1.0e-4 * alpha * dg {
+            if l_new.is_finite() && l_new >= lx + ARMIJO_C1 * alpha * dg {
                 accepted = true;
                 break;
             }
@@ -927,10 +1041,9 @@ where
         }
         let g_new = grad_fd(&x_new);
         let s: Vec<f64> = x_new.iter().zip(&x).map(|(a, b)| a - b).collect();
-        // Minimize -ℓ => y = -(g_new - g)
         let y: Vec<f64> = g.iter().zip(&g_new).map(|(a, b)| a - b).collect();
         let sy: f64 = s.iter().zip(&y).map(|(a, b)| a * b).sum();
-        if sy > 1.0e-14 {
+        if sy > EPS_TIGHT {
             let rho = 1.0 / sy;
             let mut hy = vec![0.0; d];
             for i in 0..d {
@@ -951,14 +1064,14 @@ where
         g = g_new;
     }
 
-    // Central finite-difference observed information H = -∇²ℓ(x_MAP)
+    // Central finite-difference observed information H = -∇²ℓ(x_MAP) with optimal ε^{1/4} step
     let mut hess = vec![0.0; d * d];
     let mut steps = vec![0.0; d];
     for i in 0..d {
         let span = upper[i] - lower[i];
-        steps[i] = (1.0e-4 * (1.0 + x[i].abs()))
+        steps[i] = fd_hess_step(1.0 + x[i].abs())
             .min(0.2 * (x[i] - lower[i]).min(upper[i] - x[i]))
-            .max(1.0e-7 * span);
+            .max(EPS.sqrt() * span);
     }
     let mut work = x.clone();
     for i in 0..d {
@@ -991,6 +1104,7 @@ where
 }
 
 /// Neal (2003) Algorithm 4 random-direction doubling slice sampler on `Ω = ∏ [a_i, b_i]`.
+#[allow(clippy::too_many_arguments)]
 fn slice_sample_nd<F>(
     log_target: &F,
     x_init: &[f64],
@@ -1010,7 +1124,6 @@ where
     let mut out = Vec::with_capacity(n_keep);
 
     for step in 0..(n_burnin + n_keep) {
-        // Sample whitened random direction scaled by cov_chol (affine-invariant!)
         let u = rng.random_unit_direction(d);
         let mut dir = vec![0.0; d];
         for i in 0..d {
@@ -1018,12 +1131,12 @@ where
                 dir[i] += cov_chol[i * d + j] * u[j];
             }
         }
-        // Compute exact box-boundary ray limits [t_min, t_max] along x + t * dir
+        // Exact ray-box intersection limits [t_min, t_max] along x + t * dir
         let mut t_min = f64::NEG_INFINITY;
         let mut t_max = f64::INFINITY;
         for i in 0..d {
             let di = dir[i];
-            if di.abs() > 1.0e-15 {
+            if di.abs() > EPS {
                 let t1 = (lower[i] - x[i]) / di;
                 let t2 = (upper[i] - x[i]) / di;
                 let (lo_t, hi_t) = if t1 < t2 { (t1, t2) } else { (t2, t1) };
@@ -1038,9 +1151,8 @@ where
             continue;
         }
         let log_y = lx + rng.uniform().ln();
-        let w = 2.5_f64;
-        let mut l = (-w * rng.uniform()).max(t_min);
-        let mut r = (l + w).min(t_max);
+        let mut l = (-NEAL_SLICE_WIDTH_SIGMA * rng.uniform()).max(t_min);
+        let mut r = (l + NEAL_SLICE_WIDTH_SIGMA).min(t_max);
         let mut cand = vec![0.0; d];
         let mut eval_at = |t: f64| -> f64 {
             for i in 0..d {
@@ -1052,7 +1164,7 @@ where
                 f64::NEG_INFINITY
             }
         };
-        for _ in 0..12 {
+        for _ in 0..NEAL_SLICE_MAX_DOUBLINGS {
             let l_in = l > t_min && eval_at(l) > log_y;
             let r_in = r < t_max && eval_at(r) > log_y;
             if !l_in && !r_in {
@@ -1064,7 +1176,7 @@ where
                 r = (r + (r - l)).min(t_max);
             }
         }
-        for _ in 0..48 {
+        for _ in 0..NEAL_SLICE_MAX_SHRINK {
             let t1 = l + rng.uniform() * (r - l);
             let lt1 = eval_at(t1);
             if lt1.is_finite() && lt1 >= log_y {
@@ -1112,7 +1224,9 @@ where
     }
     for i in 0..d {
         if !(lower[i] < upper[i] && lower[i].is_finite() && upper[i].is_finite()) {
-            return Err(LaplaceQuadError::InvalidBounds("each bound must satisfy finite lower < upper"));
+            return Err(LaplaceQuadError::InvalidBounds(
+                "each bound must satisfy finite lower < upper",
+            ));
         }
     }
 
@@ -1120,14 +1234,13 @@ where
     if !l_map.is_finite() {
         return Err(LaplaceQuadError::NonFiniteTarget);
     }
-    // Symmetrize H and Cholesky factor H = L_h L_h^T
     let mut h_sym = vec![0.0; d * d];
     for i in 0..d {
         for j in 0..d {
             h_sym[i * d + j] = 0.5 * (hessian_row_major[i * d + j] + hessian_row_major[j * d + i]);
         }
     }
-    let l_h = cholesky_with_jitter(&h_sym, d, 1.0e-3).ok_or(LaplaceQuadError::SingularHessian)?;
+    let l_h = cholesky_with_jitter(&h_sym, d).ok_or(LaplaceQuadError::SingularHessian)?;
     let log_det_hessian: f64 = 2.0 * (0..d).map(|i| l_h[i * d + i].ln()).sum::<f64>();
     let log_z_laplace = 0.5 * (d as f64) * (2.0 * PI).ln() - 0.5 * log_det_hessian + l_map;
     let cov_chol = invert_cholesky_to_cov_chol(&l_h, d);
@@ -1138,10 +1251,15 @@ where
         let e_max = upper[0];
         let e_map = mode[0];
         let sigma = cov_chol[0];
+        // Gaussian tail radius c such that exp(-c²/2) <= quad_refinement_tol (at least 4σ)
+        let core_sigma = (-2.0 * opts.quad_refinement_tol.min(1.0e-4).ln())
+            .sqrt()
+            .max(4.0);
+        let dedup_tol = EPS.powf(0.75) * (1.0 + sigma);
         let eval_split = |m_per_seg: usize| -> Result<f64, LaplaceQuadError> {
             let gl = gauss_legendre(m_per_seg)?;
-            let core_lo = (e_map - 6.0 * sigma).max(e_min);
-            let core_hi = (e_map + 6.0 * sigma).min(e_max);
+            let core_lo = (e_map - core_sigma * sigma).max(e_min);
+            let core_hi = (e_map + core_sigma * sigma).min(e_max);
             let mut breaks = vec![e_min, core_lo, e_map, core_hi, e_max];
             for &bp in &opts.breakpoints_1d {
                 if bp > e_min && bp < e_max {
@@ -1149,7 +1267,7 @@ where
                 }
             }
             breaks.sort_by(|a, b| a.total_cmp(b));
-            breaks.dedup_by(|a, b| (*a - *b).abs() <= 1.0e-12 * (1.0 + sigma));
+            breaks.dedup_by(|a, b| (*a - *b).abs() <= dedup_tol);
             let mut terms = Vec::with_capacity(breaks.len() * m_per_seg);
             for seg in breaks.windows(2) {
                 let ea = seg[0];
@@ -1157,8 +1275,7 @@ where
                 if !(eb > ea) {
                     continue;
                 }
-                let in_core = ea >= core_lo - 1.0e-12 * (1.0 + sigma)
-                    && eb <= core_hi + 1.0e-12 * (1.0 + sigma);
+                let in_core = ea >= core_lo - dedup_tol && eb <= core_hi + dedup_tol;
                 if in_core {
                     let half_w = 0.5 * (eb - ea);
                     let mid = 0.5 * (ea + eb);
@@ -1174,7 +1291,7 @@ where
                     let ub = ((eb - e_map) / sigma).atan();
                     let half_u = 0.5 * (ub - ua);
                     let mid_u = 0.5 * (ua + ub);
-                    if !(half_u > 1.0e-15) {
+                    if !(half_u > EPS) {
                         continue;
                     }
                     for (&xi, &w) in gl.nodes.iter().zip(&gl.weights) {
@@ -1198,13 +1315,27 @@ where
                 Ok(log_sum_exp(&terms) - log_z_laplace)
             }
         };
-        let c12 = eval_split(12)?;
-        let c24 = eval_split(24)?;
-        (DynamicTier::SplitLaplace, c24, (c24 - c12).abs())
+        // Adaptive Gauss–Legendre order doubling until gap < quad_refinement_tol or gl_max_order
+        let mut order = opts.gl_initial_order;
+        let mut prev = eval_split(order)?;
+        let mut fine = prev;
+        let mut gap = f64::INFINITY;
+        while order < opts.gl_max_order {
+            let next_order = (order * 2).min(opts.gl_max_order);
+            fine = eval_split(next_order)?;
+            gap = (fine - prev).abs();
+            prev = fine;
+            order = next_order;
+            if gap < opts.quad_refinement_tol {
+                break;
+            }
+        }
+        (DynamicTier::SplitLaplace, fine, gap)
     } else {
         // Rue et al. (2009) §6.5 INLA CCD / axial quadrature in eigen-coordinates z
         let (evals, evecs) = jacobi_eigh(&h_sym, d);
-        let inv_sqrt_lam: Vec<f64> = evals.iter().map(|&ev| 1.0 / ev.max(1.0e-12).sqrt()).collect();
+        let ev_floor = EPS.powf(0.75);
+        let inv_sqrt_lam: Vec<f64> = evals.iter().map(|&ev| 1.0 / ev.max(ev_floor).sqrt()).collect();
         let eval_z = |z: &[f64]| -> f64 {
             let mut x = mode.to_vec();
             for i in 0..d {
@@ -1225,10 +1356,9 @@ where
             (lv - l_map + 0.5 * z2).exp()
         };
         let f0 = ((d + 2) as f64).sqrt();
-        // Axial-only (1 + 2d) moment-matched rule: w_ax = 1 / (2 f0²), w_0 = 1 - d / f0²
         let w_ax = 1.0 / (2.0 * f0 * f0);
         let w_0_ax = 1.0 - (d as f64) / (f0 * f0);
-        let mut c_axial = w_0_ax * 1.0;
+        let mut c_axial = w_0_ax;
         let mut z = vec![0.0; d];
         for j in 0..d {
             z[j] = f0;
@@ -1237,12 +1367,10 @@ where
             c_axial += w_ax * eval_z(&z);
             z[j] = 0.0;
         }
-        let log_c_axial = c_axial.max(1.0e-30).ln();
+        let log_c_axial = c_axial.max(TINY).ln();
 
-        // Full CCD (1 + 2d + 2^d) when d <= 5 and enabled
-        if opts.include_ccd_corners && d <= 5 {
+        if opts.include_ccd_corners && d <= INLA_CCD_MAX_CORNER_DIM {
             let n_corners = 1usize << d;
-            // Weight split matching E[z]=0 and E[z z^T]=I: half axial, half corners
             let w_ax_ccd = 0.5 / (2.0 * f0 * f0);
             let corner_r = f0 / (d as f64).sqrt();
             let w_cor = 0.5 * (d as f64) / (f0 * f0 * n_corners as f64);
@@ -1261,7 +1389,7 @@ where
                 }
                 c_ccd += w_cor * eval_z(&z);
             }
-            let log_c_ccd = c_ccd.max(1.0e-30).ln();
+            let log_c_ccd = c_ccd.max(TINY).ln();
             (DynamicTier::InlaCcd, log_c_ccd, (log_c_ccd - log_c_axial).abs())
         } else {
             (DynamicTier::InlaCcd, log_c_axial, f64::INFINITY)
@@ -1293,7 +1421,7 @@ where
         .collect();
     let r_mean = r_vals.iter().sum::<f64>() / k_psis as f64;
     let r_var = r_vals.iter().map(|&v| (v - r_mean).powi(2)).sum::<f64>() / k_psis as f64;
-    let psis_mc_se = (r_var / (k_psis as f64 * r_mean * r_mean).max(1.0e-30)).sqrt();
+    let psis_mc_se = (r_var / (k_psis as f64 * r_mean * r_mean).max(TINY)).sqrt();
 
     // Tier 3: d-dimensional Neal doubling slice MCMC + posterior-centered Meng–Wong bridge sampling
     let slice_draws = slice_sample_nd(
@@ -1336,7 +1464,7 @@ where
     let mut posterior_skewness = vec![0.0; d];
     let mut posterior_excess_kurtosis = vec![0.0; d];
     for i in 0..d {
-        if posterior_std[i] > 1.0e-15 {
+        if posterior_std[i] > EPS {
             let (mut m3, mut m4) = (0.0, 0.0);
             for (pt, _) in &slice_draws {
                 let z = (pt[i] - posterior_mean[i]) / posterior_std[i];
@@ -1351,7 +1479,7 @@ where
 
     // Center Bridge proposal at empirical MCMC moments (Gronau et al. 2020)
     let br_loc = &posterior_mean;
-    let br_chol_base = cholesky_with_jitter(&emp_cov, d, 1.0e-3).unwrap_or_else(|| cov_chol.clone());
+    let br_chol_base = cholesky_with_jitter(&emp_cov, d).unwrap_or_else(|| cov_chol.clone());
     let br_chol: Vec<f64> = br_chol_base.iter().map(|&v| v * opts.proposal_scale).collect();
     let n_br = opts.bridge_proposal_samples;
     let mut br_prop_lp = Vec::with_capacity(n_br);
@@ -1381,17 +1509,14 @@ where
         bridge_sampling_log_z(&post_lp, &post_lq, &br_prop_lp, &br_prop_lq, init_lz);
     let log_c_bridge = log_z_bridge - log_z_laplace;
 
-    // Adaptive selection gate:
-    // - For d == 1: Split-Laplace core+tail is exact when refinement gap < tol.
-    // - For d >= 2: INLA CCD is chosen only when axial-vs-CCD gap < tol AND
-    //   PSIS k̂ <= threshold AND CCD agrees with Bridge Sampling within 3*RRMSE;
-    //   otherwise prefer PSIS-Laplace (when k̂ <= threshold & tighter SE) or Slice+Bridge.
+    // Adaptive tier gate
     let (tier, log_c_dynamic) = if d == 1 && deterministic_gap < opts.quad_refinement_tol {
         (tier1_kind, log_c_deterministic)
     } else if d > 1
         && deterministic_gap < opts.quad_refinement_tol
         && psis_k_hat <= opts.k_hat_threshold
-        && (log_c_deterministic - log_c_bridge).abs() <= 3.0 * bridge_rrmse.max(1.0e-3)
+        && (log_c_deterministic - log_c_bridge).abs()
+            <= opts.bridge_agreement_sigmas * bridge_rrmse.max(opts.quad_refinement_tol)
     {
         (tier1_kind, log_c_deterministic)
     } else if psis_k_hat <= opts.k_hat_threshold && psis_mc_se < bridge_rrmse {
@@ -1442,11 +1567,15 @@ where
         return Err(LaplaceQuadError::EmptyDimension);
     }
     if upper.len() != d || seed_point.len() != d {
-        return Err(LaplaceQuadError::InvalidBounds("lower, upper, and seed_point lengths must match"));
+        return Err(LaplaceQuadError::InvalidBounds(
+            "lower, upper, and seed_point lengths must match",
+        ));
     }
     for i in 0..d {
         if !(lower[i] < upper[i] && lower[i].is_finite() && upper[i].is_finite()) {
-            return Err(LaplaceQuadError::InvalidBounds("each bound must satisfy finite lower < upper"));
+            return Err(LaplaceQuadError::InvalidBounds(
+                "each bound must satisfy finite lower < upper",
+            ));
         }
     }
     let (mode, _, hess) = find_mode_and_hessian(&log_target, lower, upper, seed_point)?;
@@ -1519,20 +1648,11 @@ mod tests {
 
     #[test]
     fn correlated_3d_gaussian_matches_exact_log_normalizing_constant() {
-        // 3D correlated Gaussian: H = [[4, 1, 0.5], [1, 3, -0.5], [0.5, -0.5, 2]]
-        // det(H) = 4*(6 - 0.25) - 1*(2 + 0.25) + 0.5*(-0.5 - 1.5) = 23 - 2.25 - 1 = 19.75
         let mu = [0.5, -0.8, 1.2];
-        let h = [
-            4.0, 1.0, 0.5,
-            1.0, 3.0, -0.5,
-            0.5, -0.5, 2.0,
-        ];
+        let h = [4.0, 1.0, 0.5, 1.0, 3.0, -0.5, 0.5, -0.5, 2.0];
         let exact = 1.5 * (2.0 * PI).ln() - 0.5 * 19.75_f64.ln();
         let log_p = |x: &[f64]| -> f64 {
-            let d0 = x[0] - mu[0];
-            let d1 = x[1] - mu[1];
-            let d2 = x[2] - mu[2];
-            let dx = [d0, d1, d2];
+            let dx = [x[0] - mu[0], x[1] - mu[1], x[2] - mu[2]];
             let mut q = 0.0;
             for i in 0..3 {
                 for j in 0..3 {
@@ -1564,9 +1684,6 @@ mod tests {
 
     #[test]
     fn non_gaussian_2d_rosenbrock_banana_matches_exact_normalizing_constant() {
-        // Exact banana / Rosenbrock density:
-        //   ℓ(x, y) = -0.5 * x² - 0.5 * ((y - b*(x² - 1)) / σ_y)²
-        // Factorizes exactly: ∫∫ exp(ℓ) dx dy = (2π) · 1 · σ_y regardless of curvature b!
         let b = 0.4;
         let sy = 0.5;
         let exact = (2.0 * PI * sy).ln();
@@ -1582,7 +1699,6 @@ mod tests {
             &LaplaceQuadOptions::default().with_sample_counts(512, 512, 2048),
         )
         .expect("2D banana");
-        // Bridge sampling on the curved banana must recover exact ln(2π σ_y) accurately
         let err_bridge = (est.log_z_laplace + est.log_c_bridge - exact).abs();
         assert!(
             err_bridge < 0.08,

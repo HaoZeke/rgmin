@@ -8,6 +8,19 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 <!-- towncrier release notes start -->
 
+## [1.1.1] - 2026-12-06
+
+### Changed
+
+- `rgmin::laplace_quad`: replaced bare numeric literals with `f64::EPSILON`-derived
+  finite-difference steps (`ε^{1/3}`, `ε^{1/4}`), golden-section iteration bounds,
+  and Cholesky jitter scales; derived the 1D Split-Laplace core radius from the
+  target refinement tolerance `c = √(-2 ln tol)` and added adaptive Gauss–Legendre
+  order doubling (`gl_initial_order` up to `gl_max_order`) plus configurable
+  `bridge_agreement_sigmas` on `LaplaceQuadOptions`; named and cited all
+  Zhang–Stephens (2009), Vehtari et al. (2024), Neal (2003), and Rue et al. (2009)
+  algorithm constants.
+
 ## [1.1.0] - 2026-12-06
 
 ### Added
