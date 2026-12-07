@@ -1128,7 +1128,7 @@ where
         }
     }
     let l_h = cholesky_with_jitter(&h_sym, d, 1.0e-3).ok_or(LaplaceQuadError::SingularHessian)?;
-    let log_det_hessian: f64 = 2.0 * (0..d).map(|i| l_h[i * d + i].ln()).sum();
+    let log_det_hessian: f64 = 2.0 * (0..d).map(|i| l_h[i * d + i].ln()).sum::<f64>();
     let log_z_laplace = 0.5 * (d as f64) * (2.0 * PI).ln() - 0.5 * log_det_hessian + l_map;
     let cov_chol = invert_cholesky_to_cov_chol(&l_h, d);
 
